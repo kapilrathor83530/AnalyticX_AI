@@ -39,6 +39,7 @@ export default function UploadPage() {
   const [activities, setActivities] = useState<ActivityItem[]>([])
   const [error, setError] = useState('')
   const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<number | undefined>(undefined)
 
   // New Project Modal State
@@ -83,6 +84,7 @@ export default function UploadPage() {
   async function uploadFile(file: File) {
     setError('')
     setUploading(true)
+    setUploadProgress(5)
     const form = new FormData()
     form.append('file', file)
     if (selectedWorkspaceId) {
@@ -92,12 +94,19 @@ export default function UploadPage() {
     try {
       await api.post('/datasets/upload', form, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (evt) => {
+          if (evt.total && evt.total > 0) {
+            setUploadProgress(Math.min(98, Math.round((evt.loaded * 100) / evt.total)))
+          }
+        },
       })
+      setUploadProgress(100)
       await loadAllData()
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {
       setUploading(false)
+      window.setTimeout(() => setUploadProgress(0), 600)
     }
   }
 
@@ -377,8 +386,21 @@ export default function UploadPage() {
           className="mt-6 inline-flex items-center gap-2 rounded-2xl bg-cyan-400 px-6 py-3 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 shadow-lg shadow-cyan-950/40"
         >
           <UploadCloud size={16} />
-          {uploading ? 'Validating & Uploading Dataset…' : 'Choose Data File (CSV, Excel, PDF)'}
+          {uploading
+            ? `Validating & Uploading (${uploadProgress}%)…`
+            : 'Choose Data File (CSV, Excel, PDF)'}
         </button>
+
+        {uploading && (
+          <div className="mx-auto mt-3 max-w-md">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-200"
+                style={{ width: `${uploadProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="mx-auto mt-4 max-w-xl rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-200">

@@ -6,6 +6,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.analytics.cleaning import apply_transformations
+from app.analytics.column_resolver import execute_row_query
 from app.analytics.data_quality import inspect_data_quality
 from app.analytics.data_understanding import understand_dataset
 from app.analytics.eda_engine import generate_eda_report
@@ -47,6 +48,11 @@ class CorrelationSummaryArgs(BaseModel):
 
 class QualityIssuesArgs(BaseModel):
     threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
+class QueryRowsArgs(BaseModel):
+    question: str = ""
+    limit: int = Field(default=10, ge=1, le=25)
 
 
 class CleaningPreviewArgs(BaseModel):
@@ -259,6 +265,11 @@ def run_detect_data_quality_issues(df: pd.DataFrame, **kwargs) -> Dict[str, Any]
     }
 
 
+def run_query_rows(df: pd.DataFrame, question: str = "", limit: int = 10, **kwargs) -> Dict[str, Any]:
+    understanding = understand_dataset(df, sanitize=False)
+    return execute_row_query(understanding["normalized_df"], question=question, limit=limit, profile=understanding["profile"])
+
+
 def run_preview_cleaning_changes(df: pd.DataFrame, action_type: str, column: Optional[str] = None, strategy: Optional[str] = None, parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
     if action_type == "remove_duplicates":
         dups = int(df.duplicated().sum())
@@ -372,6 +383,7 @@ class ToolRegistry:
 
     def _register_default_tools(self):
         self.register("profile_dataset", "Profiles overall dataset structure and health", "data_analyst", None, run_profile_dataset)
+        self.register("query_rows", "Retrieves actual dataset rows by index, filter, or top/bottom sort", "data_analyst", QueryRowsArgs, run_query_rows)
         self.register("numeric_summary", "Calculates mean, median, mode, min, max, std, and quantiles", "data_analyst", NumericSummaryArgs, run_numeric_summary)
         self.register("analyze_numerical_column", "Detailed numerical distribution & anomaly scan", "data_analyst", NumericSummaryArgs, run_numeric_summary)
         self.register("analyze_categorical_column", "Frequency, dominance, imbalance, and rare categories", "data_analyst", CategoricalColumnArgs, run_analyze_categorical)

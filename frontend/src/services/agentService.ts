@@ -7,6 +7,8 @@ export const agentService = {
       dataset_id: datasetId,
       question,
       use_llm: useLlm,
+    }, {
+      timeout: 120_000,
     })
     return response.data
   },

@@ -152,6 +152,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def verify_internal_service_token(request, call_next):
+    configured_token = (settings.INTERNAL_SERVICE_TOKEN or "").strip()
+    if configured_token:
+        path = request.url.path or ""
+        is_health_probe = path in ("/", "/health", "/api/v1/health", "/api/health", "/docs", "/openapi.json")
+        if not is_health_probe:
+            provided = request.headers.get("X-Internal-Service-Token", "").strip()
+            if provided != configured_token:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=403, content={"detail": "Forbidden: invalid internal service token"})
+    return await call_next(request)
+
 for r in [
     health.router, auth_router.router, users_router.router, workspaces_router.router, datasets_router.router,
     dashboards_router.router, visualizations_router.router, llm_router.router,

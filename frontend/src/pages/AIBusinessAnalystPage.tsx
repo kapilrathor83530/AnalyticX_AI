@@ -20,17 +20,22 @@ export default function AIBusinessAnalystPage() {
   const [question, setQuestion] = useState('')
   const [response, setResponse] = useState<AgentQueryResponse | null>(null)
   const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
   const [useLlm, setUseLlm] = useState(true)
   const [copied, setCopied] = useState(false)
 
   async function runQuery(customText?: string) {
     const text = (customText ?? question).trim()
-    if (!text) return
+    if (!text || loading) return
     setLoading(true)
+    setErrorMsg('')
     setResponse(null)
     try {
       const result = await agentService.query(datasetId, text, useLlm)
       setResponse(result)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to reach analytics engine.'
+      setErrorMsg(message)
     } finally {
       setLoading(false)
     }
@@ -130,6 +135,12 @@ export default function AIBusinessAnalystPage() {
               {loading ? 'Analyzing Data...' : 'Run Workflow'}
             </button>
           </div>
+
+          {errorMsg && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+              {errorMsg}
+            </div>
+          )}
 
           {response?.chart_config && datasetId ? (
             <div className="h-[340px] rounded-2xl border border-slate-800 bg-slate-950/60 p-4">

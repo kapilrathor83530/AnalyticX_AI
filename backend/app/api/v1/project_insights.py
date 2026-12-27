@@ -11,6 +11,7 @@ from app.services.project_insights_service import (
     get_or_run_project_insights,
     update_insight_status,
 )
+from app.services.task_service import get_task, start_or_reuse_task, update_task_progress
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,48 @@ def refresh_insights(dataset_id: int, db: Session = Depends(get_db)):
     except Exception as e:
         logger.error(f"Error refreshing project insights for dataset {dataset_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to refresh project insights: {str(e)}")
+
+
+@router.post("/{dataset_id}/jobs")
+def start_project_insights_job(
+    dataset_id: int,
+    refresh: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    """Starts or reuses an asynchronous background Project Insights analysis task."""
+    from app.models.dataset import Dataset
+
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    if not ds:
+        raise HTTPException(status_code=404, detail=f"Dataset #{dataset_id} not found")
+
+    dedupe_key = f"insights:{dataset_id}:refresh={refresh}"
+
+    def _run_job(ds_id: int, force_ref: bool, _task_id: str | None = None):
+        from app.database import SessionLocal
+
+        job_db = SessionLocal()
+        try:
+            if _task_id:
+                update_task_progress(_task_id, 25, "Loading & profiling dataset")
+            res = get_or_run_project_insights(dataset_id=ds_id, force_refresh=force_ref, db=job_db)
+            if _task_id:
+                update_task_progress(_task_id, 95, "Persisting validated insights")
+            return res
+        finally:
+            job_db.close()
+
+    task_id = start_or_reuse_task(dedupe_key, _run_job, dataset_id, refresh, initial_stage="Queued for insight generation")
+    return {"task_id": task_id, "dataset_id": dataset_id, "status": "queued"}
+
+
+@router.get("/{dataset_id}/jobs/{task_id}")
+def get_project_insights_job_status(dataset_id: int, task_id: str):
+    """Polls progress and final validated result of a background Project Insights job."""
+    task = get_task(task_id)
+    if task.get("status") == "missing":
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
 
 
 @router.patch("/{dataset_id}/insights/{insight_id}")

@@ -8,6 +8,12 @@ from app.agents.business_analyst_agent import business_analyst_agent
 from app.agents.data_analyst_agent import data_analyst_agent
 from app.agents.validation_layer import validate_columns, validate_tool_names
 from app.agents.visualization_agent import visualization_agent
+from app.analytics.column_resolver import (
+    build_compact_schema_context,
+    execute_row_query,
+    format_schema_for_prompt,
+    resolve_columns_in_query,
+)
 from app.analytics.data_understanding import understand_dataset
 from app.analytics.project_insights_engine import build_automated_eda, discover_business_insights
 from app.analytics.statistics import analyze_datetime_column, analyze_numerical_column, compare_groups, detect_outliers
@@ -25,6 +31,7 @@ from app.schemas.agent import AgentStep
 TOOL_NAMES = [
     "profile_dataset",
     "summarize_dataset",
+    "query_rows",
     "top_categories",
     "numeric_summary",
     "analyze_categorical_column",
@@ -61,26 +68,15 @@ def _match_column_in_query(query: str, candidates: List[str]) -> Optional[str]:
 
 
 def _guess_metric(question: str, columns: list[str], profile: Optional[Dict[str, Any]] = None) -> str | None:
+    resolved = resolve_columns_in_query(question, columns, profile=profile)
+    if resolved["primary_metric"]:
+        return resolved["primary_metric"]
+    if resolved["unknown_metric_terms"]:
+        return None
     q = question.lower()
     num_cols = (profile or {}).get("numerical_columns", columns)
     cat_cols = set((profile or {}).get("categorical_columns", []) + (profile or {}).get("identifier_columns", []))
     eligible_nums = [c for c in num_cols if c not in cat_cols]
-
-    # Direct column mention among eligible numeric measures
-    matched = _match_column_in_query(q, eligible_nums)
-    if matched:
-        return matched
-
-    # Check if user explicitly named an unknown metric token (e.g. "units_sold", "churn")
-    for kw in _KNOWN_METRIC_TERMS:
-        if kw in q:
-            for col in eligible_nums:
-                if kw in col.lower() or col.lower() in kw:
-                    return col
-            # Explicitly asked for a specific named metric term not present in dataset
-            return None
-
-    # Generic question without specific missing term ("average", "distribution", "highest value")
     if any(w in q for w in ("average", "mean", "median", "distribution", "histogram", "outlier", "anomal", "highest average", "compare")) and eligible_nums:
         return eligible_nums[0]
     return None
@@ -92,17 +88,14 @@ def _question_requests_metric(question: str) -> bool:
 
 
 def _guess_dimension(question: str, columns: list[str], profile: Optional[Dict[str, Any]] = None) -> str | None:
+    resolved = resolve_columns_in_query(question, columns, profile=profile)
+    if resolved["primary_dimension"]:
+        return resolved["primary_dimension"]
     q = question.lower()
     cat_cols = (profile or {}).get("categorical_columns", []) + (profile or {}).get("boolean_columns", [])
     dt_cols = (profile or {}).get("datetime_columns", [])
     id_cols = set((profile or {}).get("identifier_columns", []))
-
     candidates = [c for c in cat_cols + dt_cols if c not in id_cols] or [c for c in columns if c not in id_cols]
-    matched = _match_column_in_query(q, candidates)
-    if matched:
-        return matched
-
-    # Generic fallback when user asks about categories/groups without naming column
     if any(k in q for k in ("category", "categories", "group", "top five", "top 5", "compare", "segment", "department", "region", "subject")) and candidates:
         return candidates[0]
     return candidates[0] if candidates and any(k in q for k in ("highest", "lowest", "best", "worst", "top", "bottom")) else None
@@ -119,10 +112,23 @@ def _guess_mapping(question: str, columns: list[str], profile: Optional[Dict[str
     return mapping
 
 
+def _is_row_level_query(question: str) -> bool:
+    q = question.lower().strip()
+    if re.search(r"\b(?:row|record|line)\s*(?:number|num|no|#)?\s*\d+\b", q):
+        return True
+    if re.search(r"\b(?:first|last|top|bottom|show|get|fetch|find|display|sample)\s+(?:\d+\s+)?(?:rows?|records?|entries|samples?)\b", q):
+        return True
+    if re.search(r"\b(?:rows?|records?)\s+where\b|\bfind\s+record\b", q):
+        return True
+    return False
+
+
 def _heuristic_tool_selection(question: str, columns: list[str], profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     q = question.lower()
     tools: List[str] = []
 
+    if _is_row_level_query(question):
+        tools.append("query_rows")
     if any(k in q for k in ["missing", "quality", "null", "duplicate", "hygiene"]):
         tools.append("detect_data_quality_issues")
     if any(k in q for k in ["outlier", "unusual", "anomaly", "anomalies", "extreme"]):
@@ -137,9 +143,9 @@ def _heuristic_tool_selection(question: str, columns: list[str], profile: Option
         re.search(r"\b(?:by|across|per|each|wise|har|me)\s+[a-z0-9_ ]+", q)
         and _guess_dimension(question, columns, profile)
     )
-    if has_group_intent or any(k in q for k in ["top", "highest", "best", "lowest", "worst", "compare", "which category", "average by"]):
+    if (has_group_intent or any(k in q for k in ["top", "highest", "best", "lowest", "worst", "compare", "which category", "average by"])) and "query_rows" not in tools:
         tools.append("top_categories")
-    if any(k in q for k in ["total", "sum", "average", "mean", "median", "kpi"]):
+    if any(k in q for k in ["total", "sum", "average", "mean", "median", "kpi"]) and "query_rows" not in tools:
         if "numeric_summary" not in tools:
             tools.append("numeric_summary")
     if any(k in q for k in ["chart", "plot", "graph", "visualize", "visualization"]):
@@ -147,10 +153,11 @@ def _heuristic_tool_selection(question: str, columns: list[str], profile: Option
     if any(k in q for k in ["insight", "important finding", "recommend", "contain", "overview", "profile", "what does this dataset"]):
         tools.append("profile_dataset")
 
+    explicit = bool(tools)
     if not tools:
         tools.append("summarize_dataset")
 
-    return {"tools": tools, "reason": "heuristic", "missing_info": [], "mapping": {}}
+    return {"tools": tools, "reason": "heuristic", "missing_info": [], "mapping": {}, "explicit": explicit}
 
 
 async def run_workflow(
@@ -162,25 +169,49 @@ async def run_workflow(
     norm_df = understanding["normalized_df"]
     profile = understanding["profile"]
     columns = [str(c) for c in norm_df.columns]
+    compact_schema = build_compact_schema_context(norm_df, understanding=understanding)
+    schema_prompt_str = format_schema_for_prompt(compact_schema)
+    col_resolution = resolve_columns_in_query(question, columns, profile=profile)
 
     steps: List[AgentStep] = []
     tools_used: List[str] = []
     missing_info: List[str] = []
 
-    selection: Dict[str, Any] = {"tools": [], "reason": "", "missing_info": [], "mapping": {}}
+    # Clarify explicitly if query references an ambiguous multi-column match
+    if col_resolution["ambiguous"] and not _is_row_level_query(question):
+        clarification = col_resolution["clarification_question"] or "Multiple columns match your request; please specify the exact column name."
+        steps.append(AgentStep(
+            agent="ColumnResolver",
+            tool="resolve_columns_in_query",
+            status="skipped",
+            message=clarification,
+            result={"ambiguous_groups": col_resolution["ambiguous_groups"]},
+        ))
+        return {
+            "question": question,
+            "answer": clarification,
+            "tools_used": [],
+            "steps": steps,
+            "missing_info": [clarification],
+            "verified_facts": [],
+            "limitations": ["Ambiguous column match prevented unsafe automatic selection."],
+            "chart_config": None,
+            "tool_results": {"ambiguous_groups": col_resolution["ambiguous_groups"]},
+            "clarification_needed": True,
+        }
 
-    # 1) Tool selection (LLM if available, else heuristic)
-    if use_llm:
+    # 1) Tool selection: use fast deterministic routing whenever explicit analytical intent matches
+    selection = _heuristic_tool_selection(question, columns, profile)
+    if use_llm and not selection.get("explicit"):
         health = await model_manager.status()
-        if health.get("available"):
-            prompt = build_tool_selection_prompt(question, TOOL_NAMES, columns)
-            raw = await model_manager.generate(prompt=prompt, system=TOOL_SELECTION_SYSTEM, format_json=True)
+        if health.get("available") and health.get("active_model_installed"):
+            prompt = build_tool_selection_prompt(question, TOOL_NAMES, columns, schema_summary=schema_prompt_str)
+            raw = await model_manager.generate(
+                prompt=prompt, system=TOOL_SELECTION_SYSTEM, format_json=True, max_tokens=220, num_ctx=2048
+            )
             parsed = parse_tool_selection(raw)
             if parsed["tools"]:
                 selection = {**parsed, "mapping": {}}
-
-    if not selection["tools"]:
-        selection = _heuristic_tool_selection(question, columns, profile)
 
     valid_tools = validate_tool_names(selection["tools"])
     rejected = list(set(selection["tools"]) - set(valid_tools))
@@ -243,6 +274,8 @@ async def run_workflow(
                         break
         elif tool == "summarize_dataset":
             _run(tool, data_analyst_agent.summarize_dataset, norm_df)
+        elif tool == "query_rows":
+            _run(tool, execute_row_query, norm_df, question, 10, profile)
         elif tool == "detect_data_quality_issues":
             _run(tool, lambda d: data_analyst_agent.profile_dataset(d), norm_df)
             from app.analytics.data_quality import inspect_data_quality
@@ -383,12 +416,14 @@ async def run_workflow(
 
     # 4) Build verified answer
     answer = ""
-    if use_llm:
+    if use_llm and "query_rows" not in tool_results:
         health = await model_manager.status()
-        if health.get("available"):
+        if health.get("available") and health.get("active_model_installed"):
             context = _build_context(tool_results)
-            prompt = build_business_prompt(question, context)
-            raw = await model_manager.generate(prompt=prompt, system=BUSINESS_ANALYST_SYSTEM)
+            prompt = build_business_prompt(question, context, schema_summary=schema_prompt_str)
+            raw = await model_manager.generate(
+                prompt=prompt, system=BUSINESS_ANALYST_SYSTEM, max_tokens=360, num_ctx=2048
+            )
             answer = parse_business_answer(raw)
 
     if not answer:
@@ -422,6 +457,12 @@ async def run_workflow(
 
 def _extract_verified_facts(tool_results: Dict[str, Any]) -> List[str]:
     facts: List[str] = []
+    if "query_rows" in tool_results:
+        qr = tool_results["query_rows"]
+        if qr.get("error"):
+            facts.append(qr["error"])
+        else:
+            facts.append(f"Matched {qr.get('total_matching_rows', 0):,} record(s); displaying {qr.get('returned_rows', 0)} actual row(s).")
     if "numeric_summary" in tool_results:
         ns = tool_results["numeric_summary"]
         if "mean" in ns:
@@ -461,6 +502,24 @@ def _fallback_answer(question: str, tool_results: Dict[str, Any], missing_info: 
         )
 
     parts: List[str] = []
+
+    if "query_rows" in tool_results:
+        qr = tool_results["query_rows"]
+        if qr.get("error"):
+            parts.append(qr["error"])
+        elif qr.get("rows"):
+            row_lines = []
+            for r in qr["rows"][:10]:
+                r_num = r.get("_row_number", "?")
+                preview = ", ".join(f"{k}={v}" for k, v in list(r.items()) if k != "_row_number")
+                row_lines.append(f"- **Row {r_num}**: {preview}")
+            filter_note = f" (filters: {', '.join(qr['applied_filters'])})" if qr.get("applied_filters") else ""
+            parts.append(
+                f"Retrieved {qr['returned_rows']} actual record(s) out of {qr['total_matching_rows']:,} matching row(s){filter_note}:\n"
+                + "\n".join(row_lines)
+            )
+        else:
+            parts.append("No matching rows were found in the active dataset for the specified criteria.")
 
     if "insights_summary" in tool_results:
         ins_list = tool_results["insights_summary"]

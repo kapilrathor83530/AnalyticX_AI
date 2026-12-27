@@ -4,12 +4,13 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.agents.orchestrator import _is_row_level_query, run_workflow
 from app.analytics.data_quality import inspect_data_quality
 from app.analytics.eda_engine import generate_eda_report
 from app.llm.model_manager import model_manager
 from app.models.dataset import Dataset
 from app.services.cleaning_service import apply_cleaning_decision, auto_clean_dataset, undo_last_transformation
-from app.services.data_service import load_dataset_df
+from app.services.data_service import get_cached_eda_report, get_cached_quality_summary, load_dataset_df
 
 
 async def handle_analyst_chat(
@@ -25,9 +26,18 @@ async def handle_analyst_chat(
     q_lower = user_query.lower()
 
     df = load_dataset_df(dataset)
-    quality_report = inspect_data_quality(df)
+    quality_report = get_cached_quality_summary(dataset)
     cols = list(df.columns)
     cols_lower = {c.lower(): c for c in cols}
+
+    if _is_row_level_query(user_query):
+        wf = await run_workflow(df, user_query, use_llm=False)
+        return {
+            "answer": wf["answer"],
+            "executed_action": None,
+            "verified_facts": wf.get("verified_facts", []),
+            "suggested_questions": ["Show top 5 rows", "Which columns have missing values?", "Explain dataset summary"],
+        }
 
     # Check for Actionable Cleaning Commands in Natural Language
     executed_action = None
@@ -193,7 +203,7 @@ async def handle_analyst_chat(
         }
 
     # General Business & EDA Overview
-    eda = generate_eda_report(df, dataset_name=dataset.name)
+    eda = get_cached_eda_report(dataset)
     insights = eda.get("insights_report", {})
     summary_pts = [item["statement"] for item in insights.get("dataset_summary", [])]
     biz_pts = [item["statement"] for item in insights.get("business_insights", [])]

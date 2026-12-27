@@ -1,0 +1,105 @@
+server:
+  port: ${SERVER_PORT:8080}
+  compression:
+    enabled: true
+  shutdown: graceful
+
+spring:
+  application:
+    name: analyticx-gateway
+  profiles:
+    default: ${SPRING_PROFILE:local}
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 205MB
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: ${REDIS_ENABLED:false}
+    rabbit:
+      enabled: ${RABBIT_ENABLED:false}
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      pythonAnalytics:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 3
+      ollamaAi:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 8
+        minimum-number-of-calls: 4
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 20s
+        permitted-number-of-calls-in-half-open-state: 2
+  retry:
+    instances:
+      pythonAnalytics:
+        max-attempts: 3
+        wait-duration: 500ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - org.springframework.web.client.ResourceAccessException
+          - org.springframework.web.client.HttpServerErrorException
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
+  bulkhead:
+    instances:
+      pythonAnalytics:
+        max-concurrent-calls: ${MAX_CONCURRENT_PYTHON_CALLS:8}
+        max-wait-duration: 5s
+      ollamaAi:
+        max-concurrent-calls: ${MAX_CONCURRENT_OLLAMA_CALLS:1}
+        max-wait-duration: 30s
+
+analyticx:
+  python-service-url: ${PYTHON_SERVICE_URL:http://127.0.0.1:8001}
+  internal-service-token: ${INTERNAL_SERVICE_TOKEN:analyticx-internal-dev-token}
+  python-connect-timeout-ms: ${PYTHON_CONNECT_TIMEOUT_MS:5000}
+  python-read-timeout-ms: ${PYTHON_READ_TIMEOUT_MS:120000}
+  jwt-secret: ${JWT_SECRET:change-me-in-production-use-a-long-random-string}
+  require-auth: ${REQUIRE_AUTH:false}
+  cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  upload-storage-dir: ${UPLOAD_STORAGE_DIR:./storage/gateway-uploads}
+  upload-max-bytes: ${UPLOAD_MAX_BYTES:209715200}
+  concurrency:
+    max-concurrent-jobs: ${MAX_CONCURRENT_JOBS:4}
+    job-queue-capacity: ${JOB_QUEUE_CAPACITY:100}
+    max-concurrent-ollama-calls: ${MAX_CONCURRENT_OLLAMA_CALLS:1}
+    per-user-requests-per-minute: ${PER_USER_RPM:120}
+    job-retry-max-attempts: ${JOB_RETRY_MAX_ATTEMPTS:3}
+  infra:
+    mode: ${INFRA_MODE:local}
+    redis:
+      enabled: ${REDIS_ENABLED:false}
+    rabbit:
+      enabled: ${RABBIT_ENABLED:false}

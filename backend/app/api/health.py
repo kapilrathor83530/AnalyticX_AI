@@ -42,3 +42,25 @@ def health_check():
         },
         "storage": disk_info,
     }
+
+
+@router.get("/internal/health")
+async def internal_readiness():
+    """Combined readiness probe checking Python DB + local Ollama availability."""
+    base = health_check()
+    ollama_ok = False
+    ollama_model = None
+    try:
+        from app.llm.model_manager import model_manager
+
+        ollama_status = await model_manager.status()
+        ollama_ok = bool(ollama_status.get("available") or ollama_status.get("ollama_running"))
+        ollama_model = ollama_status.get("active_model") or ollama_status.get("default_model")
+    except Exception:
+        ollama_ok = False
+
+    base["ollama"] = {
+        "available": ollama_ok,
+        "model": ollama_model,
+    }
+    return base

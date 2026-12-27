@@ -7,8 +7,10 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.analytics.column_resolver import build_compact_schema_context, format_schema_for_prompt
 from app.analytics.data_quality import inspect_data_quality
 from app.analytics.eda_engine import generate_eda_report
+from app.agents.orchestrator import _is_row_level_query, run_workflow
 from app.core.config import settings
 from app.llm.model_manager import model_manager
 from app.models.dataset import Dataset
@@ -25,7 +27,11 @@ from app.services.cleaning_service import (
     undo_last_transformation,
 )
 from app.services.context_resolver import resolve_active_context
-from app.services.data_service import load_dataset_df
+from app.services.data_service import (
+    get_cached_eda_report,
+    get_cached_quality_summary,
+    load_dataset_df,
+)
 from app.services.multilingual_engine import (
     build_multilingual_context_prompt,
     build_multilingual_system_prompt,
@@ -344,20 +350,39 @@ async def process_copilot_chat(
             tools_used=["pdf_rag_service"],
         )
 
-    # 5. Handle Tabular Dataset Analytics & Business Q&A
+    # 5. Handle Tabular Dataset Analytics, Row Queries & Business Q&A
     if target_dataset:
         df = load_dataset_df(target_dataset)
-        quality = inspect_data_quality(df)
-        eda = generate_eda_report(df, dataset_name=target_dataset.name)
+        quality = get_cached_quality_summary(target_dataset)
+        eda = get_cached_eda_report(target_dataset)
         insights = eda.get("insights_report", {})
         summary_pts = [item["statement"] for item in insights.get("dataset_summary", [])]
         biz_pts = [item["statement"] for item in insights.get("business_insights", [])]
 
-        # Gather focused column stats if available
+        # Delegate row-level, specific column, or analytical queries to deterministic workflow
+        if _is_row_level_query(user_query) or any(
+            k in q_lower for k in ("average", "mean", "median", "correlation", "outlier", "trend", "top ", "compare", "by ", "histogram", "distribution", "missing")
+        ):
+            wf = await run_workflow(df, user_query, use_llm=bool(use_llm and lang_code == "en"))
+            return CopilotChatResponse(
+                answer=wf.get("answer") or "Completed verified dataset analysis.",
+                detected_language=lang_code,
+                language_name=lang_info["name"],
+                script=lang_info["script"],
+                active_context=resolved_ctx,
+                verified_facts=wf.get("verified_facts") or summary_pts[:3],
+                business_insights=biz_pts[:3],
+                suggested_questions=["Which columns have missing values?", "Show top 5 rows sorted by primary metric", "Generate insights"],
+                tools_used=wf.get("tools_used", ["run_workflow"]),
+                model="verified_analytical_workflow",
+            )
+
+        # Gather focused column stats + compact schema metadata
         col_ctx = resolved_ctx.get("column_details")
         facts = list(summary_pts[:3])
         if col_ctx:
             facts.insert(0, f"Focused Column '{col_ctx['name']}': Mean={col_ctx.get('mean', 'N/A')}, Missing={col_ctx['missing_count']}")
+        compact_schema_str = format_schema_for_prompt(build_compact_schema_context(df))
 
         # Call Local LLM if available
         status = await model_manager.status()
@@ -368,6 +393,7 @@ async def process_copilot_chat(
                     question=user_query,
                     active_context=resolved_ctx,
                     tool_results={
+                        "schema": compact_schema_str,
                         "quality_score": f"{quality['quality_score']}%",
                         "missing_cells": quality["summary"]["total_missing_cells"],
                         "duplicates": quality["summary"]["duplicate_rows"],
@@ -375,7 +401,7 @@ async def process_copilot_chat(
                         "business_insights": biz_pts,
                     },
                 )
-                llm_ans = await model_manager.generate(prompt=user_prompt, system=system_prompt)
+                llm_ans = await model_manager.generate(prompt=user_prompt, system=system_prompt, max_tokens=360, num_ctx=2048)
                 if llm_ans and len(llm_ans.strip()) > 20:
                     return CopilotChatResponse(
                         answer=llm_ans.strip(),
@@ -595,11 +621,24 @@ async def stream_copilot_chat(
     # B. Tabular Dataset LLM Stream
     if target_dataset:
         df = load_dataset_df(target_dataset)
-        quality = inspect_data_quality(df)
-        eda = generate_eda_report(df, dataset_name=target_dataset.name)
+        quality = get_cached_quality_summary(target_dataset)
+        eda = get_cached_eda_report(target_dataset)
         insights = eda.get("insights_report", {})
         summary_pts = [item["statement"] for item in insights.get("dataset_summary", [])]
         biz_pts = [item["statement"] for item in insights.get("business_insights", [])]
+
+        if _is_row_level_query(user_query) or any(
+            k in q_lower for k in ("average", "mean", "median", "correlation", "outlier", "trend", "top ", "compare", "by ", "histogram", "distribution")
+        ):
+            wf = await run_workflow(df, user_query, use_llm=bool(use_llm and lang_code == "en"))
+            wf_facts = wf.get("verified_facts") or summary_pts[:3]
+            yield f"data: {json.dumps({'type': 'metadata', 'detected_language': lang_code, 'language_name': lang_info['name'], 'script': lang_info['script'], 'active_context': resolved_ctx, 'verified_facts': wf_facts, 'business_insights': biz_pts[:3], 'tools_used': wf.get('tools_used', ['run_workflow'])}, ensure_ascii=False)}\n\n"
+            ans_str = wf.get("answer") or ""
+            for i in range(0, len(ans_str), 24):
+                yield f"data: {json.dumps({'type': 'token', 'token': ans_str[i:i+24]}, ensure_ascii=False)}\n\n"
+                await asyncio.sleep(0.005)
+            yield f"data: {json.dumps({'type': 'done', 'suggested_questions': ['Which columns have missing values?', 'Show top 5 rows', 'Generate insights'], 'business_insights': biz_pts[:3], 'model': 'verified_analytical_workflow'}, ensure_ascii=False)}\n\n"
+            return
 
         col_ctx = resolved_ctx.get("column_details")
         facts = list(summary_pts[:3])
@@ -610,11 +649,13 @@ async def stream_copilot_chat(
 
         if has_live_llm:
             try:
+                compact_schema_str = format_schema_for_prompt(build_compact_schema_context(df))
                 system_prompt = build_multilingual_system_prompt(lang_info)
                 user_prompt = build_multilingual_context_prompt(
                     question=user_query,
                     active_context=resolved_ctx,
                     tool_results={
+                        "schema": compact_schema_str,
                         "quality_score": f"{quality['quality_score']}%",
                         "missing_cells": quality["summary"]["total_missing_cells"],
                         "duplicates": quality["summary"]["duplicate_rows"],
@@ -623,7 +664,7 @@ async def stream_copilot_chat(
                     },
                 )
                 streamed_tokens = 0
-                async for token in model_manager.generate_stream(prompt=user_prompt, system=system_prompt):
+                async for token in model_manager.generate_stream(prompt=user_prompt, system=system_prompt, max_tokens=360, num_ctx=2048):
                     streamed_tokens += 1
                     yield f"data: {json.dumps({'type': 'token', 'token': token}, ensure_ascii=False)}\n\n"
 

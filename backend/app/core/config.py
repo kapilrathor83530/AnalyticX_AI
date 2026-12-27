@@ -15,10 +15,12 @@ class Settings(BaseSettings):
     # Qwen3 4B Instruct is the supported local default.  It is intentionally
     # a local Ollama identifier: the application never falls back to a paid API.
     DEFAULT_MODEL: str = "qwen3:4b-instruct"
-    LLM_REQUEST_TIMEOUT_SECONDS: float = 90.0
-    LLM_CONTEXT_TOKENS: int = 8192
+    LLM_REQUEST_TIMEOUT_SECONDS: float = 120.0
+    LLM_CONTEXT_TOKENS: int = 3072
+    LLM_NUM_GPU: int = 0
+    LLM_NUM_THREADS: int = 6
     LLM_MAX_CONCURRENT_REQUESTS: int = 1
-    LLM_KEEP_ALIVE: str = "10m"
+    LLM_KEEP_ALIVE: str = "15m"
     # Tool plans are short and schema constrained; explicit reasoning tokens are
     # unnecessary on a CPU-only runtime and increase latency substantially.
     LLM_ENABLE_THINKING: bool = False
@@ -30,6 +32,8 @@ class Settings(BaseSettings):
 
     # When True, protected endpoints require a valid Bearer token.
     REQUIRE_AUTH: bool = False
+    # Optional shared token enforced for Java-to-Python internal service calls when non-empty.
+    INTERNAL_SERVICE_TOKEN: str = ""
 
     # Optional Google OAuth Credentials
     GOOGLE_CLIENT_ID: str = ""

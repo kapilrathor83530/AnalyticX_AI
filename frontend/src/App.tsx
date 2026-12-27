@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
+import ErrorBoundary from './components/ErrorBoundary'
 import Layout from './components/Layout'
 import ProtectedRoute from './components/auth/ProtectedRoute'
 import { ModeProvider } from './contexts/ModeContext'
@@ -30,7 +31,8 @@ import WorkspaceManagementPage from './pages/WorkspaceManagementPage'
 export default function App() {
   return (
     <ModeProvider>
-      <Routes>
+      <ErrorBoundary>
+        <Routes>
         <Route element={<Layout />}>
           {/* Public Routes */}
           <Route index element={<LandingPage />} />
@@ -67,7 +69,8 @@ export default function App() {
           {/* Catch-all Wildcard */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
-      </Routes>
+        </Routes>
+      </ErrorBoundary>
     </ModeProvider>
   )
 }

@@ -31,12 +31,15 @@ from app.services.cleaning_service import (
 )
 from app.services.data_analyst_chat_service import handle_analyst_chat
 from app.services.data_service import (
+    get_cached_eda,
+    get_cached_eda_report,
     get_dataset_understanding,
     invalidate_dataset_cache,
     load_dataframe_from_path,
     load_dataset_df,
     save_upload,
 )
+from app.services.task_service import start_or_reuse_task, update_task_progress
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -223,19 +226,41 @@ def get_quality_report(dataset_id: int, db: Session = Depends(get_db)):
 @router.get("/{dataset_id}/eda")
 def eda_dataset(dataset_id: int, db: Session = Depends(get_db)):
     dataset = get_dataset_or_404(db, dataset_id)
-    understanding = get_dataset_understanding(dataset)
-    return eda_dataframe(understanding["normalized_df"], profile=understanding["profile"])
+    return get_cached_eda(dataset)
+
+
+@router.post("/{dataset_id}/eda/jobs")
+def start_eda_job(dataset_id: int, db: Session = Depends(get_db)):
+    """Starts or reuses an async background EDA + Profiling job for the dataset."""
+    dataset = get_dataset_or_404(db, dataset_id)
+    dedupe_key = f"eda:{dataset.id}:v{dataset.version}"
+
+    def _run_eda_job(ds_id: int, _task_id: str | None = None):
+        from app.database import SessionLocal
+
+        job_db = SessionLocal()
+        try:
+            ds = job_db.query(Dataset).filter(Dataset.id == ds_id).first()
+            if not ds:
+                raise ValueError(f"Dataset #{ds_id} not found")
+            if _task_id:
+                update_task_progress(_task_id, 30, "Profiling columns & types")
+            get_dataset_understanding(ds)
+            if _task_id:
+                update_task_progress(_task_id, 70, "Computing statistical EDA & correlations")
+            eda_res = get_cached_eda(ds)
+            return eda_res
+        finally:
+            job_db.close()
+
+    task_id = start_or_reuse_task(dedupe_key, _run_eda_job, dataset.id, initial_stage="Queued for EDA")
+    return {"task_id": task_id, "dataset_id": dataset.id, "status": "queued"}
 
 
 @router.get("/{dataset_id}/eda-report")
 def get_detailed_eda_report(dataset_id: int, db: Session = Depends(get_db)):
     dataset = get_dataset_or_404(db, dataset_id)
-    understanding = get_dataset_understanding(dataset)
-    return generate_eda_report(
-        understanding["normalized_df"],
-        dataset_name=dataset.name,
-        understanding=understanding,
-    )
+    return get_cached_eda_report(dataset)
 
 
 @router.post("/{dataset_id}/apply-action")

@@ -19,6 +19,7 @@ from app.agents.forecasting_scenario_agent import forecasting_scenario_agent
 from app.agents.tool_registry import ToolExecutionError, tool_registry
 from app.agents.validation_agent import validation_agent
 from app.agents.visualization_agent import visualization_agent
+from app.analytics.column_resolver import execute_row_query, resolve_columns_in_query
 from app.analytics.data_understanding import understand_dataset
 from app.context.context_freshness_service import mark_context_accessed
 from app.llm.model_manager import model_manager
@@ -133,7 +134,17 @@ async def execute_agentic_loop(
             work_df = df
 
     # Routing heuristics based on query & modality
-    if any(k in q_lower for k in ["forecast", "predict", "projection", "next month", "trend future", "what-if", "what if", "scenario"]):
+    import re as _re
+    is_row_req = bool(
+        _re.search(r"\b(?:row|record|line)\s*(?:number|num|no|#)?\s*\d+\b", q_lower)
+        or _re.search(r"\b(?:first|last|top|bottom|show|get|fetch|find|display|sample)\s+(?:\d+\s+)?(?:rows?|records?|entries|samples?)\b", q_lower)
+        or _re.search(r"\b(?:rows?|records?)\s+where\b|\bfind\s+record\b", q_lower)
+    )
+    if is_row_req and work_df is not None and not work_df.empty:
+        assigned_agent = "DataAnalystAgent"
+        plan = ["Parse row index or filters", "Retrieve actual matching dataset records", "Format factual rows"]
+        selected_tool = "query_rows"
+    elif any(k in q_lower for k in ["forecast", "predict", "projection", "next month", "trend future", "what-if", "what if", "scenario"]):
         assigned_agent = "ForecastingScenarioAgent"
         plan = ["Identify time and metric columns", "Run projection/simulation", "Validate confidence bounds"]
         selected_tool = "forecast_trend"
@@ -313,6 +324,8 @@ async def execute_agentic_loop(
                     tool_result = tool_registry.execute(
                         "analyze_group_comparison", df=work_df, group_column=tool_args["group_column"], value_column=tool_args["value_column"]
                     )
+                elif selected_tool == "query_rows":
+                    tool_result = execute_row_query(work_df, question=query, limit=tool_args.get("limit", 10), profile=profile)
                 else:
                     tool_result = data_analyst_agent.profile_dataset(work_df)
 
@@ -518,7 +531,19 @@ async def execute_agentic_loop(
     citations: List[Dict[str, Any]] = []
     chart_cfg: Optional[Dict[str, Any]] = None
 
-    if selected_tool == "numeric_summary" and "mean" in tool_result:
+    if selected_tool == "query_rows":
+        rows_list = tool_result.get("rows") or []
+        verified_facts = [
+            f"Matched Rows: {tool_result.get('total_matching_rows', 0):,}",
+            f"Displayed Rows: {tool_result.get('returned_rows', 0)}",
+        ]
+        for r in rows_list[:5]:
+            r_num = r.get("_row_number", "?")
+            kvs = ", ".join(f"{k}={v}" for k, v in list(r.items()) if k != "_row_number")
+            business_insights.append(f"Row {r_num}: {kvs}")
+        if not rows_list:
+            business_insights = ["No matching rows found for the requested filter or row index."]
+    elif selected_tool == "numeric_summary" and "mean" in tool_result:
         col = tool_result["column"]
         mean_v = tool_result["mean"]
         med_v = tool_result["median"]

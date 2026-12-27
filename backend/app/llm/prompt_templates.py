@@ -49,21 +49,22 @@ Rules:
 """
 
 
-def build_business_prompt(question: str, context: str) -> str:
-    return f"""Context:
+def build_business_prompt(question: str, context: str, schema_summary: str | None = None) -> str:
+    schema_block = f"Dataset Metadata:\n{schema_summary}\n\n" if schema_summary else ""
+    return f"""{schema_block}Verified Analytical Results:
 {context}
 
-Business question: {question}
+User question: {question}
 
-Answer using only the context. If insufficient, list the missing fields.
-"""
+Instructions: Use ONLY the verified numbers and exact column names above. Never invent statistics or row values."""
 
 
-def build_tool_selection_prompt(question: str, tools: list[str], columns: list[str]) -> str:
+def build_tool_selection_prompt(question: str, tools: list[str], columns: list[str], schema_summary: str | None = None) -> str:
     tools_str = ", ".join(tools)
     columns_str = ", ".join(columns)
+    schema_block = f"\nSchema Details:\n{schema_summary}" if schema_summary else ""
     return f"""Available tools: {tools_str}
-Dataset columns: {columns_str}
+Dataset columns: {columns_str}{schema_block}
 
 User question: {question}
 """

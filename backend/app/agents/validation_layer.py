@@ -3,6 +3,7 @@ from typing import Any, Dict, Iterable, List
 ALLOWED_TOOLS = {
     "profile_dataset",
     "summarize_dataset",
+    "query_rows",
     "top_categories",
     "numeric_summary",
     "analyze_numerical_column",

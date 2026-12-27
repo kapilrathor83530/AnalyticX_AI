@@ -1,4 +1,5 @@
 import csv
+import threading
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -10,8 +11,12 @@ from fastapi import UploadFile
 from app.core.config import settings
 
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".xls", ".pdf"}
+_CACHE_LOCK = threading.RLock()
 _DATAFRAME_CACHE: "OrderedDict[str, tuple[int, pd.DataFrame]]" = OrderedDict()
 _UNDERSTANDING_CACHE: "OrderedDict[str, tuple[int, dict]]" = OrderedDict()
+_EDA_CACHE: "OrderedDict[str, tuple[int, dict]]" = OrderedDict()
+_EDA_REPORT_CACHE: "OrderedDict[str, tuple[int, dict]]" = OrderedDict()
+_QUALITY_CACHE: "OrderedDict[str, tuple[int, dict]]" = OrderedDict()
 _MAX_CACHED_DATASETS = 6
 
 
@@ -153,19 +158,29 @@ def load_dataframe_from_path(path: Path) -> pd.DataFrame:
     raise ValueError(f"Unsupported file type: {ext}")
 
 
+def _dataset_cache_identity(dataset) -> tuple[str, int, Path]:
+    path = Path(dataset.stored_path) if getattr(dataset, "stored_path", None) else Path(f"mem_{getattr(dataset, 'id', 0)}")
+    mtime_ns = path.stat().st_mtime_ns if path.exists() else 0
+    version = getattr(dataset, "version", 1)
+    cache_key = f"{getattr(dataset, 'id', 0)}_v{version}_{str(path.resolve())}"
+    return cache_key, mtime_ns, path
+
+
 def load_dataset_df(dataset) -> pd.DataFrame:
     path = Path(dataset.stored_path)
     key = str(path.resolve())
     mtime_ns = path.stat().st_mtime_ns if path.exists() else 0
-    cached = _DATAFRAME_CACHE.get(key)
-    if cached and cached[0] == mtime_ns:
-        _DATAFRAME_CACHE.move_to_end(key)
-        return cached[1]
+    with _CACHE_LOCK:
+        cached = _DATAFRAME_CACHE.get(key)
+        if cached and cached[0] == mtime_ns:
+            _DATAFRAME_CACHE.move_to_end(key)
+            return cached[1]
     df = load_dataframe_from_path(path)
-    _DATAFRAME_CACHE[key] = (mtime_ns, df)
-    _DATAFRAME_CACHE.move_to_end(key)
-    while len(_DATAFRAME_CACHE) > _MAX_CACHED_DATASETS:
-        _DATAFRAME_CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _DATAFRAME_CACHE[key] = (mtime_ns, df)
+        _DATAFRAME_CACHE.move_to_end(key)
+        while len(_DATAFRAME_CACHE) > _MAX_CACHED_DATASETS:
+            _DATAFRAME_CACHE.popitem(last=False)
     return df
 
 
@@ -173,30 +188,94 @@ def get_dataset_understanding(dataset, df: pd.DataFrame | None = None) -> dict:
     """Returns shared cached profiling, validation, and safely normalized DataFrame for dataset version."""
     from app.analytics.data_understanding import understand_dataset
 
-    path = Path(dataset.stored_path) if getattr(dataset, "stored_path", None) else Path(f"mem_{getattr(dataset, 'id', 0)}")
-    mtime_ns = path.stat().st_mtime_ns if path.exists() else 0
-    version = getattr(dataset, "version", 1)
-    cache_key = f"{getattr(dataset, 'id', 0)}_v{version}_{str(path.resolve())}"
-
+    cache_key, mtime_ns, _ = _dataset_cache_identity(dataset)
     if df is None:
-        cached = _UNDERSTANDING_CACHE.get(cache_key)
-        if cached and cached[0] == mtime_ns:
-            _UNDERSTANDING_CACHE.move_to_end(cache_key)
-            return cached[1]
+        with _CACHE_LOCK:
+            cached = _UNDERSTANDING_CACHE.get(cache_key)
+            if cached and cached[0] == mtime_ns:
+                _UNDERSTANDING_CACHE.move_to_end(cache_key)
+                return cached[1]
         df = load_dataset_df(dataset)
 
     result = understand_dataset(df, dataset_name=getattr(dataset, "name", "Dataset"))
-    _UNDERSTANDING_CACHE[cache_key] = (mtime_ns, result)
-    _UNDERSTANDING_CACHE.move_to_end(cache_key)
-    while len(_UNDERSTANDING_CACHE) > _MAX_CACHED_DATASETS:
-        _UNDERSTANDING_CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _UNDERSTANDING_CACHE[cache_key] = (mtime_ns, result)
+        _UNDERSTANDING_CACHE.move_to_end(cache_key)
+        while len(_UNDERSTANDING_CACHE) > _MAX_CACHED_DATASETS:
+            _UNDERSTANDING_CACHE.popitem(last=False)
+    return result
+
+
+def get_cached_eda(dataset) -> dict:
+    """Returns version-cached EDA dataframe metrics without recomputing on repeat requests."""
+    from app.analytics.eda import eda_dataframe
+
+    cache_key, mtime_ns, _ = _dataset_cache_identity(dataset)
+    with _CACHE_LOCK:
+        cached = _EDA_CACHE.get(cache_key)
+        if cached and cached[0] == mtime_ns:
+            _EDA_CACHE.move_to_end(cache_key)
+            return cached[1]
+    understanding = get_dataset_understanding(dataset)
+    result = eda_dataframe(understanding["normalized_df"], profile=understanding["profile"])
+    with _CACHE_LOCK:
+        _EDA_CACHE[cache_key] = (mtime_ns, result)
+        _EDA_CACHE.move_to_end(cache_key)
+        while len(_EDA_CACHE) > _MAX_CACHED_DATASETS:
+            _EDA_CACHE.popitem(last=False)
+    return result
+
+
+def get_cached_eda_report(dataset) -> dict:
+    """Returns version-cached detailed EDA report for DataPrep/Copilot reuse."""
+    from app.analytics.eda_engine import generate_eda_report
+
+    cache_key, mtime_ns, _ = _dataset_cache_identity(dataset)
+    with _CACHE_LOCK:
+        cached = _EDA_REPORT_CACHE.get(cache_key)
+        if cached and cached[0] == mtime_ns:
+            _EDA_REPORT_CACHE.move_to_end(cache_key)
+            return cached[1]
+    understanding = get_dataset_understanding(dataset)
+    result = generate_eda_report(
+        understanding["normalized_df"],
+        dataset_name=getattr(dataset, "name", "Dataset"),
+        understanding=understanding,
+    )
+    with _CACHE_LOCK:
+        _EDA_REPORT_CACHE[cache_key] = (mtime_ns, result)
+        _EDA_REPORT_CACHE.move_to_end(cache_key)
+        while len(_EDA_REPORT_CACHE) > _MAX_CACHED_DATASETS:
+            _EDA_REPORT_CACHE.popitem(last=False)
+    return result
+
+
+def get_cached_quality_summary(dataset) -> dict:
+    """Returns version-cached data quality report."""
+    from app.analytics.data_quality import inspect_data_quality
+
+    cache_key, mtime_ns, _ = _dataset_cache_identity(dataset)
+    with _CACHE_LOCK:
+        cached = _QUALITY_CACHE.get(cache_key)
+        if cached and cached[0] == mtime_ns:
+            _QUALITY_CACHE.move_to_end(cache_key)
+            return cached[1]
+    df = load_dataset_df(dataset)
+    result = inspect_data_quality(df)
+    with _CACHE_LOCK:
+        _QUALITY_CACHE[cache_key] = (mtime_ns, result)
+        _QUALITY_CACHE.move_to_end(cache_key)
+        while len(_QUALITY_CACHE) > _MAX_CACHED_DATASETS:
+            _QUALITY_CACHE.popitem(last=False)
     return result
 
 
 def invalidate_dataset_cache(stored_path: str) -> None:
-    """Remove a deleted/replaced upload from the in-process data and understanding caches."""
+    """Remove a deleted/replaced upload from all in-process data, understanding, and EDA caches."""
     resolved = str(Path(stored_path).resolve())
-    _DATAFRAME_CACHE.pop(resolved, None)
-    stale_keys = [k for k in _UNDERSTANDING_CACHE if k.endswith(f"_{resolved}")]
-    for k in stale_keys:
-        _UNDERSTANDING_CACHE.pop(k, None)
+    with _CACHE_LOCK:
+        _DATAFRAME_CACHE.pop(resolved, None)
+        for cache in (_UNDERSTANDING_CACHE, _EDA_CACHE, _EDA_REPORT_CACHE, _QUALITY_CACHE):
+            stale_keys = [k for k in cache if k.endswith(f"_{resolved}")]
+            for k in stale_keys:
+                cache.pop(k, None)

@@ -13,6 +13,8 @@ import { useEffect, useState } from 'react'
 import Plot from 'react-plotly.js'
 import { Link, useParams } from 'react-router-dom'
 import { api, getErrorMessage } from '../api/client'
+import AsyncJobProgressBar from '../components/AsyncJobProgressBar'
+import { jobService, type JobStatus } from '../services/jobService'
 import { reportService, triggerBrowserDownload } from '../services/reportService'
 import type { EDA } from '../types'
 import type { ExportFormat } from '../types/report'
@@ -21,15 +23,42 @@ export default function AnalyticsPage() {
   const { id } = useParams()
   const [eda, setEda] = useState<EDA | null>(null)
   const [error, setError] = useState('')
+  const [asyncJob, setAsyncJob] = useState<JobStatus | null>(null)
   const [downloadDropdownOpen, setDownloadDropdownOpen] = useState(false)
   const [downloadingFormat, setDownloadingFormat] = useState<string | null>(null)
   const [downloadSuccess, setDownloadSuccess] = useState('')
 
   useEffect(() => {
     if (!id) return
+    let stopWatch: (() => void) | null = null
+    const storageKey = `analyticx_eda_job_${id}`
 
     async function load() {
       try {
+        const savedJobId = sessionStorage.getItem(storageKey)
+        if (savedJobId) {
+          const st = await jobService.getStatus(savedJobId).catch(() => null)
+          if (st && st.state !== 'COMPLETED' && st.state !== 'FAILED' && st.state !== 'CANCELLED') {
+            setAsyncJob(st)
+            stopWatch = jobService.watchJob(
+              savedJobId,
+              setAsyncJob,
+              async (done) => {
+                sessionStorage.removeItem(storageKey)
+                setAsyncJob(done)
+                const response = await api.get<EDA>(`/datasets/${id}/eda`)
+                setEda(response.data)
+              },
+              (errMsg, last) => {
+                sessionStorage.removeItem(storageKey)
+                if (last) setAsyncJob(last)
+                setError(errMsg)
+              }
+            )
+            return
+          }
+          sessionStorage.removeItem(storageKey)
+        }
         const response = await api.get<EDA>(`/datasets/${id}/eda`)
         setEda(response.data)
       } catch (err) {
@@ -38,7 +67,42 @@ export default function AnalyticsPage() {
     }
 
     load()
+    return () => {
+      if (stopWatch) stopWatch()
+    }
   }, [id])
+
+  const startAsyncEdaRefresh = async () => {
+    if (!id) return
+    setError('')
+    const storageKey = `analyticx_eda_job_${id}`
+    try {
+      const submitted = await jobService.submitJob({
+        datasetId: Number(id),
+        jobType: 'EDA',
+        priority: 7,
+      })
+      setAsyncJob(submitted)
+      sessionStorage.setItem(storageKey, submitted.jobId)
+      jobService.watchJob(
+        submitted.jobId,
+        setAsyncJob,
+        async (done) => {
+          sessionStorage.removeItem(storageKey)
+          setAsyncJob(done)
+          const res = await api.get<EDA>(`/datasets/${id}/eda`)
+          setEda(res.data)
+        },
+        (msg, last) => {
+          sessionStorage.removeItem(storageKey)
+          if (last) setAsyncJob(last)
+          setError(msg)
+        }
+      )
+    } catch (err) {
+      setError(getErrorMessage(err))
+    }
+  }
 
   const handleDownloadFullReport = async (format: ExportFormat) => {
     if (!id) return
@@ -81,13 +145,40 @@ export default function AnalyticsPage() {
   }
 
   if (!eda) {
-    return <div className="text-slate-400">Loading analytics...</div>
+    return (
+      <div className="space-y-4">
+        <AsyncJobProgressBar
+          job={asyncJob}
+          title="Background EDA Job"
+          onCancel={async () => {
+            if (!asyncJob) return
+            const c = await jobService.cancelJob(asyncJob.jobId)
+            setAsyncJob(c)
+          }}
+        />
+        <div className="text-slate-400">Loading analytics...</div>
+      </div>
+    )
   }
 
   const distributions = Object.entries(eda.numeric_distributions)
 
   return (
     <div className="space-y-8">
+      <AsyncJobProgressBar
+        job={asyncJob}
+        title="Background EDA Processing"
+        onCancel={async () => {
+          if (!asyncJob) return
+          const c = await jobService.cancelJob(asyncJob.jobId)
+          setAsyncJob(c)
+        }}
+        onRetry={async () => {
+          if (!asyncJob) return
+          const r = await jobService.retryJob(asyncJob.jobId)
+          setAsyncJob(r)
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <Link
           to={id ? `/datasets/${id}` : '/workspace'}
@@ -99,6 +190,14 @@ export default function AnalyticsPage() {
 
         {/* Download Statistical Report Action Bar */}
         <div className="relative flex items-center gap-3">
+          <button
+            type="button"
+            onClick={startAsyncEdaRefresh}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:border-cyan-400 transition"
+          >
+            <RefreshCw size={12} />
+            Run Async EDA
+          </button>
           <span className="text-xs text-slate-400 font-mono">Dataset #{id}</span>
 
           <div className="relative">

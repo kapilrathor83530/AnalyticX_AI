@@ -1,0 +1,36 @@
+spring:
+  datasource:
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/analyticx}
+    driver-class-name: org.postgresql.Driver
+    username: ${POSTGRES_USER:analyticx}
+    password: ${POSTGRES_PASSWORD:analyticx}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 5
+      connection-timeout: 15000
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    listener:
+      simple:
+        concurrency: 2
+        max-concurrency: 4
+        default-requeue-rejected: false
+  flyway:
+    locations: classpath:db/migration
+
+analyticx:
+  require-auth: ${REQUIRE_AUTH:true}
+  infra:
+    mode: distributed
+    redis:
+      enabled: ${REDIS_ENABLED:true}
+    rabbit:
+      enabled: ${RABBIT_ENABLED:true}

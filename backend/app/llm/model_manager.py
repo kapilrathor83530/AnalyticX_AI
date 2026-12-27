@@ -13,14 +13,24 @@ class ModelManager:
     async def status(self) -> Dict[str, Any]:
         health = await self.client.health()
         active = settings.DEFAULT_MODEL
-        available = active in health.get("models", []) or any(
-            m.get("name", "").startswith(active.split(":")[0]) for m in health.get("models", [])
-        )
+        active_base = active.split(":")[0]
+        raw_models = health.get("models", [])
+        normalized_models: List[Dict[str, Any]] = []
+        available = False
+        for m in raw_models:
+            if isinstance(m, dict):
+                normalized_models.append(m)
+                name = str(m.get("name") or "")
+            else:
+                name = str(m)
+                normalized_models.append({"name": name})
+            if name == active or name.startswith(active_base):
+                available = True
         return {
             "available": health.get("available", False),
             "active_model": active,
             "active_model_installed": available,
-            "installed_models": health.get("models", []),
+            "installed_models": normalized_models,
             "error": health.get("error"),
         }
 
@@ -33,13 +43,14 @@ class ModelManager:
         system: str | None = None,
         format_json: bool | Dict[str, Any] = False,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int = 512,
+        num_ctx: int | None = None,
     ) -> str:
         try:
             async with self._semaphore:
                 return await self.client.generate(
                     prompt=prompt, system=system, format_json=format_json,
-                    temperature=temperature, max_tokens=max_tokens,
+                    temperature=temperature, max_tokens=max_tokens, num_ctx=num_ctx,
                 )
         except OllamaUnavailableError:
             return ""
@@ -49,13 +60,14 @@ class ModelManager:
         prompt: str,
         system: str | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int = 512,
+        num_ctx: int | None = None,
     ) -> AsyncGenerator[str, None]:
         try:
             async with self._semaphore:
                 async for chunk in self.client.generate_stream(
                     prompt=prompt, system=system,
-                    temperature=temperature, max_tokens=max_tokens,
+                    temperature=temperature, max_tokens=max_tokens, num_ctx=num_ctx,
                 ):
                     yield chunk
         except OllamaUnavailableError:

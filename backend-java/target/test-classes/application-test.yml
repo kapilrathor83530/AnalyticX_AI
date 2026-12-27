@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:analyticx_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  flyway:
+    locations: classpath:db/migration-h2
+
+analyticx:
+  upload-storage-dir: ./target/test-uploads
+  require-auth: false
+  concurrency:
+    max-concurrent-jobs: 3
+    job-queue-capacity: 25
+    per-user-requests-per-minute: 500
+    job-retry-max-attempts: 3
