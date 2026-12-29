@@ -227,14 +227,6 @@ export default function LoginPage() {
     }
   }
 
-  function fillDemo() {
-    modeTouchedRef.current = true
-    setEmail('demo@analyticx.ai')
-    setPassword('analyticx123')
-    setAuthMode('password')
-    setError('')
-  }
-
   async function handleForgotPassword(e: React.FormEvent) {
     e.preventDefault()
     if (!forgotEmail.trim()) return
@@ -286,24 +278,6 @@ export default function LoginPage() {
             <p className="mt-1 text-xs text-slate-400">
               Sign in to your <span className="text-cyan-300 font-medium">Analyticx AI</span> personalized workspace
             </p>
-          </div>
-
-          {/* Demo Account Quick-Fill Pill */}
-          <div className="mb-6 rounded-2xl border border-cyan-500/30 bg-cyan-950/20 p-3 text-xs text-slate-300 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 size={16} className="text-cyan-400 shrink-0" />
-              <div>
-                <p className="font-medium text-cyan-200">1-Click Demo Login (Kapil)</p>
-                <p className="text-[10px] text-slate-400">demo@analyticx.ai • analyticx123</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={fillDemo}
-              className="rounded-lg bg-cyan-400/20 px-3 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-400/30 transition border border-cyan-400/30"
-            >
-              Fill Demo
-            </button>
           </div>
 
           {/* OAuth Callback Processing Banner */}
@@ -412,7 +386,7 @@ export default function LoginPage() {
                   {emailDeliveryConfigured === false && (
                     <div className="rounded-xl border border-amber-500/30 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200 space-y-2">
                       <p>
-                        Email OTP delivery is unavailable on this server (Render Free blocks SMTP; set RESEND_API_KEY for HTTPS email delivery). Sign in with Email & Password or Fill Demo.
+                        Email OTP delivery is unavailable on this server (Render Free blocks SMTP; set RESEND_API_KEY for HTTPS email delivery). Sign in with Email & Password.
                       </p>
                       <button
                         type="button"

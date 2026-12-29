@@ -1,5 +1,6 @@
 from collections.abc import Generator
 import logging
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -14,17 +15,51 @@ def _normalize_database_url(raw_url: str) -> str:
     # Render Managed PostgreSQL connection strings may use 'postgres://'
     if url.startswith("postgres://"):
         return "postgresql://" + url[len("postgres://"):]
+    # Cloud MySQL providers commonly supply 'mysql://' or 'mysql2://'
+    if url.startswith("mysql://"):
+        return "mysql+pymysql://" + url[len("mysql://"):]
+    if url.startswith("mysql2://"):
+        return "mysql+pymysql://" + url[len("mysql2://"):]
     return url or "sqlite:///./analyticx.db"
+
+
+def _prepare_engine_config(raw_url: str) -> tuple[str, dict, dict]:
+    """Normalizes database URLs and builds dialect-safe connect_args and pool options."""
+    url = _normalize_database_url(raw_url)
+    if url.startswith("sqlite"):
+        return url, {"check_same_thread": False, "timeout": 30.0}, {}
+
+    connect_args: dict = {}
+    if url.startswith("mysql+pymysql://"):
+        parsed = urlparse(url)
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        filtered_pairs = []
+        wants_ssl = False
+        for key, val in query_pairs:
+            lowered = key.lower()
+            if lowered in ("ssl-mode", "sslmode"):
+                if val.strip().upper() not in ("", "DISABLED", "DISABLE", "FALSE", "0"):
+                    wants_ssl = True
+                continue
+            if lowered == "ssl" and val.strip().lower() in ("true", "1", "required"):
+                wants_ssl = True
+                continue
+            filtered_pairs.append((key, val))
+        if wants_ssl:
+            connect_args["ssl"] = {}
+        if len(filtered_pairs) != len(query_pairs):
+            url = urlunparse(parsed._replace(query=urlencode(filtered_pairs)))
+
+    return url, connect_args, {"pool_recycle": 280}
 
 
 class Base(DeclarativeBase):
     pass
 
 
-DATABASE_URL = _normalize_database_url(settings.DATABASE_URL)
+DATABASE_URL, connect_args, _engine_kwargs = _prepare_engine_config(settings.resolved_database_url)
 is_sqlite = DATABASE_URL.startswith("sqlite")
-connect_args = {"check_same_thread": False, "timeout": 30.0} if is_sqlite else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True, **_engine_kwargs)
 
 if is_sqlite:
     @event.listens_for(engine, "connect")

@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Analyticx AI"
     API_V1_PREFIX: str = "/api/v1"
     DATABASE_URL: str = "sqlite:///./analyticx.db"
+    MYSQL_URL: str = ""
     UPLOAD_DIR: str = "./storage/uploads"
     MAX_UPLOAD_MB: int = 200
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -35,6 +36,22 @@ class Settings(BaseSettings):
     REQUIRE_AUTH: bool = False
     # Optional shared token enforced for Java-to-Python internal service calls when non-empty.
     INTERNAL_SERVICE_TOKEN: str = ""
+    # Optional owner API key authorizing GET /api/v1/users/admin/registry (unset => disabled / 403)
+    ADMIN_API_KEY: str = ""
+    # Seeded default account credentials (never displayed publicly on UI)
+    DEMO_USER_EMAIL: str = "demo@analyticx.ai"
+    DEMO_USER_PASSWORD: str = "analyticx123"
+    DEMO_USER_NAME: str = "Kapil"
+
+    @property
+    def resolved_database_url(self) -> str:
+        db_url = (self.DATABASE_URL or "").strip()
+        mysql_url = (self.MYSQL_URL or "").strip()
+        if db_url and db_url != "sqlite:///./analyticx.db":
+            return db_url
+        if mysql_url:
+            return mysql_url
+        return db_url or "sqlite:///./analyticx.db"
 
     # Optional Google OAuth Credentials
     GOOGLE_CLIENT_ID: str = ""

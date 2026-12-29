@@ -9,6 +9,10 @@ services:
     envVars:
       - key: DATABASE_URL
         value: sqlite:///./analyticx.db
+      - key: MYSQL_URL
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
       - key: UPLOAD_DIR
         value: ./storage/uploads
       - key: JWT_SECRET

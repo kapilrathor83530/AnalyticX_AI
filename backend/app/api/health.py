@@ -38,6 +38,7 @@ def health_check():
         "version": "1.0.0",
         "database": {
             "status": db_status,
+            "dialect": engine.dialect.name,
             "latency_ms": latency_ms,
         },
         "storage": disk_info,

@@ -1,13 +1,16 @@
+import hmac
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.security import hash_password, verify_password
-from app.database import get_db
+from app.database import engine, get_db
 from app.models.activity import UserActivity
 from app.models.dashboard import Dashboard
 from app.models.dataset import Dataset
@@ -353,3 +356,49 @@ def delete_user_account(
     db.commit()
 
     return {"deleted": True, "message": "Your Analyticx AI account and all associated data have been permanently deleted."}
+
+
+@router.get("/admin/registry")
+def list_registered_users_admin(
+    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    db: Session = Depends(get_db),
+):
+    """
+    Owner-protected registry showing registered user count, emails, auth providers,
+    and password status (never exposes plaintext passwords or password hashes).
+    Requires ADMIN_API_KEY configured on the server and passed via X-Admin-Key.
+    """
+    configured_key = (settings.ADMIN_API_KEY or "").strip()
+    if not configured_key or not x_admin_key or not hmac.compare_digest(x_admin_key.strip(), configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: valid X-Admin-Key header is required.",
+        )
+
+    users = db.query(User).order_by(User.id.asc()).all()
+    dataset_counts = dict(
+        db.query(Dataset.user_id, func.count(Dataset.id))
+        .group_by(Dataset.user_id)
+        .all()
+    )
+
+    return {
+        "database_dialect": engine.dialect.name,
+        "total_registered_users": len(users),
+        "users": [
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "email": u.email,
+                "has_password": bool(u.hashed_password),
+                "password_storage": "pbkdf2_sha256_hash",
+                "auth_provider": u.auth_provider,
+                "is_verified": bool(u.is_verified),
+                "is_active": bool(u.is_active),
+                "dataset_count": int(dataset_counts.get(u.id, 0)),
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+                "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
+            }
+            for u in users
+        ],
+    }

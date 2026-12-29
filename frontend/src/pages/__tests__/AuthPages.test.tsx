@@ -28,20 +28,15 @@ describe('Authentication Pages', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders LoginPage with form inputs and demo button', () => {
+  it('renders LoginPage without exposing demo credentials on screen', () => {
     renderWithAuth(<LoginPage />)
     expect(screen.getByText('Welcome Back')).toBeDefined()
-    // Defaults to Email OTP mode
+    // Defaults to Email OTP mode on initial render before server config loads
     expect(screen.getByPlaceholderText('Enter your email address')).toBeDefined()
     expect(screen.getByText('Send Verification Code')).toBeDefined()
-    expect(screen.getByText('Fill Demo')).toBeDefined()
-
-    // Clicking Fill Demo switches to password mode and fills in credentials
-    const fillBtn = screen.getByText('Fill Demo')
-    fireEvent.click(fillBtn)
-    const emailInput = screen.getByPlaceholderText('analyst@example.com') as HTMLInputElement
-    expect(emailInput.value).toBe('demo@analyticx.ai')
-    expect(screen.getByPlaceholderText('••••••••')).toBeDefined()
+    expect(screen.queryByText('Fill Demo')).toBeNull()
+    expect(screen.queryByText(/demo@analyticx\.ai/i)).toBeNull()
+    expect(screen.queryByText(/analyticx123/i)).toBeNull()
   })
 
   it('allows toggling between Password and Email OTP mode on LoginPage', () => {

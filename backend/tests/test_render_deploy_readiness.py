@@ -3,7 +3,7 @@ import io
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.database import _normalize_database_url
+from app.database import _normalize_database_url, _prepare_engine_config
 from app.main import app
 
 client = TestClient(app)
@@ -116,3 +116,43 @@ def test_email_delivery_configured_recognizes_resend_api_key(monkeypatch):
     res = client.get("/api/v1/auth/oauth/google/config")
     assert res.status_code == 200
     assert res.json()["email_delivery_configured"] is True
+
+
+def test_mysql_url_normalization_and_ddl_compilation():
+    url, connect_args, engine_kwargs = _prepare_engine_config(
+        "mysql://user:pass@mysql-host.example.com:25060/analyticx?ssl-mode=REQUIRED"
+    )
+    assert url == "mysql+pymysql://user:pass@mysql-host.example.com:25060/analyticx"
+    assert connect_args == {"ssl": {}}
+    assert engine_kwargs.get("pool_recycle") == 280
+
+    from sqlalchemy.dialects import mysql
+    from sqlalchemy.schema import CreateTable
+    from app.database import Base
+
+    assert len(Base.metadata.tables) >= 16
+    for tbl in Base.metadata.tables.values():
+        ddl = str(CreateTable(tbl).compile(dialect=mysql.dialect()))
+        assert "CREATE TABLE" in ddl
+
+
+def test_admin_user_registry_security_and_count(monkeypatch):
+    # Disabled when ADMIN_API_KEY is unset
+    monkeypatch.setattr(settings, "ADMIN_API_KEY", "")
+    res_unconfigured = client.get("/api/v1/users/admin/registry")
+    assert res_unconfigured.status_code == 403
+
+    # Wrong key rejected
+    monkeypatch.setattr(settings, "ADMIN_API_KEY", "super-secret-admin-key")
+    res_bad = client.get("/api/v1/users/admin/registry", headers={"X-Admin-Key": "wrong"})
+    assert res_bad.status_code == 403
+
+    # Valid admin key returns user counts and emails without exposing plaintext/raw hashes
+    res_ok = client.get("/api/v1/users/admin/registry", headers={"X-Admin-Key": "super-secret-admin-key"})
+    assert res_ok.status_code == 200
+    body = res_ok.json()
+    assert body["total_registered_users"] >= 1
+    assert any(u["email"] == settings.DEMO_USER_EMAIL and u["has_password"] is True for u in body["users"])
+    raw_text = str(body)
+    assert "analyticx123" not in raw_text
+    assert "pbkdf2_sha256$" not in raw_text

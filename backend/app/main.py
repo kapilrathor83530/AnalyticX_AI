@@ -84,22 +84,25 @@ async def lifespan(app: FastAPI):
     from app.core.security import hash_password
     db = SessionLocal()
     try:
-        user = user_repo.get_by_email(db, "demo@analyticx.ai")
-        if not user:
-            user = user_repo.create(
-                db,
-                email="demo@analyticx.ai",
-                hashed_password=hash_password("analyticx123"),
-                full_name="Kapil",
-            )
-            user.is_verified = True
-            user.email_verified = True
-            db.commit()
-        else:
-            user.full_name = "Kapil"
-            user.is_verified = True
-            user.email_verified = True
-            db.commit()
+        seed_email = (settings.DEMO_USER_EMAIL or "").strip().lower()
+        seed_password = settings.DEMO_USER_PASSWORD or ""
+        if seed_email and seed_password:
+            user = user_repo.get_by_email(db, seed_email)
+            if not user:
+                user = user_repo.create(
+                    db,
+                    email=seed_email,
+                    hashed_password=hash_password(seed_password),
+                    full_name=settings.DEMO_USER_NAME or "Kapil",
+                )
+                user.is_verified = True
+                user.email_verified = True
+                db.commit()
+            else:
+                user.full_name = settings.DEMO_USER_NAME or user.full_name or "Kapil"
+                user.is_verified = True
+                user.email_verified = True
+                db.commit()
 
         # Check and migrate SQLite forecast_runs and users columns if missing
         if engine.dialect.name == "sqlite":

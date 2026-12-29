@@ -12,10 +12,14 @@ def _normalize_database_url(raw_url: str) -> str:
     # Render PostgreSQL connection strings may use deprecated 'postgres://' scheme
     if url.startswith("postgres://"):
         return "postgresql://" + url[len("postgres://"):]
+    if url.startswith("mysql://"):
+        return "mysql+pymysql://" + url[len("mysql://"):]
+    if url.startswith("mysql2://"):
+        return "mysql+pymysql://" + url[len("mysql2://"):]
     return url or "sqlite:///./analyticx.db"
 
 
-DATABASE_URL = _normalize_database_url(settings.DATABASE_URL)
+DATABASE_URL = _normalize_database_url(settings.resolved_database_url)
 is_sqlite = DATABASE_URL.startswith("sqlite")
 connect_args = {
     "check_same_thread": False,
