@@ -13,7 +13,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { getErrorMessage } from '../api/client'
 import AccountLinkingModal from '../components/auth/AccountLinkingModal'
@@ -50,6 +50,8 @@ export default function LoginPage() {
   const [successMessage, setSuccessMessage] = useState('')
   const [loading, setLoading] = useState(false)
   const [oauthProcessing, setOauthProcessing] = useState(false)
+  const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean | null>(null)
+  const modeTouchedRef = useRef(false)
 
   // Modals State
   const [forgotModalOpen, setForgotModalOpen] = useState(false)
@@ -62,9 +64,32 @@ export default function LoginPage() {
   const [googleConfig, setGoogleConfig] = useState<{
     configured: boolean
     client_id?: string | null
+    email_delivery_configured?: boolean
     instructions: string
   } | null>(null)
   const [linkingChallenge, setLinkingChallenge] = useState<GoogleLinkChallengeResponse | null>(null)
+
+  // Detect email delivery availability on mount; fall back to Password tab when OTP mail isn't configured
+  useEffect(() => {
+    let cancelled = false
+    authService
+      .getGoogleConfig()
+      .then((cfg) => {
+        if (cancelled) return
+        setGoogleConfig(cfg)
+        const hasEmailDelivery = Boolean(cfg.email_delivery_configured)
+        setEmailDeliveryConfigured(hasEmailDelivery)
+        if (!hasEmailDelivery && !modeTouchedRef.current) {
+          setAuthMode('password')
+        }
+      })
+      .catch(() => {
+        // Non-blocking: preserve initial state when backend config check fails
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Cooldown countdown timer
   useEffect(() => {
@@ -203,6 +228,7 @@ export default function LoginPage() {
   }
 
   function fillDemo() {
+    modeTouchedRef.current = true
     setEmail('demo@analyticx.ai')
     setPassword('analyticx123')
     setAuthMode('password')
@@ -347,6 +373,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => {
+                modeTouchedRef.current = true
                 setAuthMode('otp')
                 setError('')
               }}
@@ -362,6 +389,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => {
+                modeTouchedRef.current = true
                 setAuthMode('password')
                 setError('')
               }}
@@ -381,6 +409,24 @@ export default function LoginPage() {
             <div>
               {otpStep === 'request' ? (
                 <form onSubmit={handleSendOtp} className="space-y-4">
+                  {emailDeliveryConfigured === false && (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200 space-y-2">
+                      <p>
+                        Email OTP delivery is unavailable on this server (Render Free blocks SMTP; set RESEND_API_KEY for HTTPS email delivery). Sign in with Email & Password or Fill Demo.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          modeTouchedRef.current = true
+                          setAuthMode('password')
+                          setError('')
+                        }}
+                        className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/30 border border-amber-400/30 transition"
+                      >
+                        Switch to Email & Password
+                      </button>
+                    </div>
+                  )}
                   <div>
                     <label htmlFor="otp-email" className="mb-1.5 block text-xs font-medium text-slate-300">
                       Email Address
@@ -393,7 +439,10 @@ export default function LoginPage() {
                         placeholder="Enter your email address"
                         className="w-full rounded-xl border border-slate-700 bg-slate-900/90 pl-10 pr-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-400 transition"
                         value={otpEmail}
-                        onChange={(e) => setOtpEmail(e.target.value)}
+                        onChange={(e) => {
+                          modeTouchedRef.current = true
+                          setOtpEmail(e.target.value)
+                        }}
                       />
                       <Mail size={16} className="absolute left-3.5 top-3 text-slate-500 pointer-events-none" />
                     </div>

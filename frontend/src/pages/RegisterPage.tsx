@@ -49,13 +49,32 @@ export default function RegisterPage() {
   // Status & errors
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean | null>(null)
   const [googleModalOpen, setGoogleModalOpen] = useState(false)
   const [googleConfig, setGoogleConfig] = useState<{
     configured: boolean
     client_id?: string | null
+    email_delivery_configured?: boolean
     instructions: string
   } | null>(null)
   const [linkingChallenge, setLinkingChallenge] = useState<GoogleLinkChallengeResponse | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    authService
+      .getGoogleConfig()
+      .then((cfg) => {
+        if (cancelled) return
+        setGoogleConfig(cfg)
+        setEmailDeliveryConfigured(Boolean(cfg.email_delivery_configured))
+      })
+      .catch(() => {
+        // Non-blocking: preserve form defaults when backend config check is unavailable
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Cooldown timer
   useEffect(() => {
@@ -127,16 +146,8 @@ export default function RegisterPage() {
 
     setLoading(true)
     try {
-      const res = await authService.signup({
-        email: email.trim(),
-        fullName: fullName.trim() || undefined,
-        password,
-      })
-      setOtpChallengeId(res.challenge_id)
-      setMaskedEmail(res.masked_email)
-      setOtpCooldown(res.cooldown || 60)
-      setOtpExpiresIn(res.expires_in || 300)
-      setOtpStep('verify')
+      await register(email.trim(), password, fullName.trim() || undefined)
+      navigate('/onboarding')
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {
@@ -333,10 +344,36 @@ export default function RegisterPage() {
           ) : (
             <div>
               {/* Notice */}
-              <div className="mb-4 rounded-xl border border-cyan-500/30 bg-cyan-950/25 px-3 py-2 text-xs text-cyan-300 flex items-center gap-2">
-                <ShieldCheck size={16} className="text-cyan-400 shrink-0" />
-                <span>Email verification required. A 6-digit code will be sent to your Gmail/Email.</span>
-              </div>
+              {signupMode === 'otp' && emailDeliveryConfigured === false ? (
+                <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldCheck size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      Email OTP delivery is unavailable on this server (Render Free blocks SMTP; add RESEND_API_KEY for HTTPS OTP delivery). Use Password Account to sign up immediately.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSignupMode('password')
+                      setOtpStep('form')
+                      setError('')
+                    }}
+                    className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/30 border border-amber-400/30 transition"
+                  >
+                    Switch to Password Account
+                  </button>
+                </div>
+              ) : (
+                <div className="mb-4 rounded-xl border border-cyan-500/30 bg-cyan-950/25 px-3 py-2 text-xs text-cyan-300 flex items-center gap-2">
+                  <ShieldCheck size={16} className="text-cyan-400 shrink-0" />
+                  <span>
+                    {signupMode === 'password'
+                      ? 'Create your workspace account with Email & Password for immediate access.'
+                      : 'Email verification required. A 6-digit code will be sent to your Gmail/Email.'}
+                  </span>
+                </div>
+              )}
 
               {/* Continue with Google Button */}
               <button
@@ -552,11 +589,11 @@ export default function RegisterPage() {
                 {loading ? (
                   <>
                     <div className="h-4 w-4 rounded-full border-2 border-slate-950 border-t-transparent animate-spin" />
-                    <span>Sending Verification Code...</span>
+                    <span>Creating Account...</span>
                   </>
                 ) : (
                   <>
-                    <span>Verify Email & Create Account</span>
+                    <span>Create Account</span>
                     <ArrowRight size={15} />
                   </>
                 )}

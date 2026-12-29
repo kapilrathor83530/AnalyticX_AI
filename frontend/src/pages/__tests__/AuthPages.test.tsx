@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BrowserRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider } from '../../contexts/AuthContext'
+import { authService } from '../../services/authService'
 import LoginPage from '../LoginPage'
 import RegisterPage from '../RegisterPage'
 
@@ -14,6 +15,19 @@ function renderWithAuth(ui: React.ReactElement) {
 }
 
 describe('Authentication Pages', () => {
+  beforeEach(() => {
+    vi.spyOn(authService, 'getGoogleConfig').mockResolvedValue({
+      configured: false,
+      client_id: null,
+      email_delivery_configured: true,
+      instructions: 'Mocked default',
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it('renders LoginPage with form inputs and demo button', () => {
     renderWithAuth(<LoginPage />)
     expect(screen.getByText('Welcome Back')).toBeDefined()
@@ -54,5 +68,63 @@ describe('Authentication Pages', () => {
     expect(screen.getByPlaceholderText('Minimum 8 characters')).toBeDefined()
     expect(screen.getByPlaceholderText('Repeat your password')).toBeDefined()
     expect(screen.getByText('At least 8 characters')).toBeDefined()
+  })
+
+  it('auto-switches LoginPage to Email & Password when server email delivery is unavailable', async () => {
+    vi.spyOn(authService, 'getGoogleConfig').mockResolvedValue({
+      configured: false,
+      client_id: null,
+      email_delivery_configured: false,
+      instructions: 'Not configured',
+    })
+
+    renderWithAuth(<LoginPage />)
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('analyst@example.com')).toBeDefined()
+      expect(screen.getByPlaceholderText('••••••••')).toBeDefined()
+    })
+  })
+
+  it('creates Password Account on RegisterPage via /auth/register without requiring SMTP OTP', async () => {
+    vi.spyOn(authService, 'getGoogleConfig').mockResolvedValue({
+      configured: false,
+      client_id: null,
+      email_delivery_configured: false,
+      instructions: 'Not configured',
+    })
+    const regSpy = vi.spyOn(authService, 'register').mockResolvedValue({
+      access_token: 'jwt-token',
+      refresh_token: 'refresh-token',
+      token_type: 'bearer',
+      user: {
+        id: 2,
+        email: 'newuser@example.com',
+        full_name: 'New User',
+        is_active: true,
+        is_verified: false,
+        role: 'Data Analyst',
+        primary_goal: [],
+        experience_level: 'Intermediate',
+        preferences: { theme: 'dark' },
+        onboarding_completed: false,
+        created_at: new Date().toISOString(),
+      },
+    })
+    const signupSpy = vi.spyOn(authService, 'signup')
+
+    renderWithAuth(<RegisterPage />)
+
+    fireEvent.change(screen.getByPlaceholderText('Full Name'), { target: { value: 'New User' } })
+    fireEvent.change(screen.getByPlaceholderText('analyst@example.com'), { target: { value: 'newuser@example.com' } })
+    fireEvent.change(screen.getByPlaceholderText('Minimum 8 characters'), { target: { value: 'StrongPass1!' } })
+    fireEvent.change(screen.getByPlaceholderText('Repeat your password'), { target: { value: 'StrongPass1!' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Account/i }))
+
+    await waitFor(() => {
+      expect(regSpy).toHaveBeenCalledWith('newuser@example.com', 'StrongPass1!', 'New User')
+    })
+    expect(signupSpy).not.toHaveBeenCalled()
   })
 })

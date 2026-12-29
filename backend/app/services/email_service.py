@@ -34,12 +34,15 @@ class EmailService:
 
     @classmethod
     def is_configured(cls) -> bool:
-        """Returns True if real SMTP host and credentials are provided."""
+        """Returns True if Resend HTTPS API or real SMTP host and credentials are provided."""
         return bool(
-            settings.SMTP_HOST
-            and settings.SMTP_HOST.strip()
-            and settings.resolved_smtp_user
-            and settings.resolved_smtp_pass
+            (settings.RESEND_API_KEY and settings.RESEND_API_KEY.strip())
+            or (
+                settings.SMTP_HOST
+                and settings.SMTP_HOST.strip()
+                and settings.resolved_smtp_user
+                and settings.resolved_smtp_pass
+            )
         )
 
     @classmethod

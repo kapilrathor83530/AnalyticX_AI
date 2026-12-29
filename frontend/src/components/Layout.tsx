@@ -61,6 +61,26 @@ export default function Layout() {
   const [unreadCount, setUnreadCount] = useState<number>(0)
   const [notifsOpen, setNotifsOpen] = useState(false)
   const [verifyModalOpen, setVerifyModalOpen] = useState(false)
+  const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean>(false)
+
+  useEffect(() => {
+    if (!isAuthenticated || !user || user.is_verified) {
+      setEmailDeliveryConfigured(false)
+      return
+    }
+    let cancelled = false
+    authService
+      .getGoogleConfig()
+      .then((cfg) => {
+        if (!cancelled) setEmailDeliveryConfigured(Boolean(cfg.email_delivery_configured))
+      })
+      .catch(() => {
+        if (!cancelled) setEmailDeliveryConfigured(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated, user])
 
   const loadNotifications = useCallback(async () => {
     if (!isAuthenticated) return
@@ -82,10 +102,11 @@ export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('analyticx_sidebar_open')
-      return saved !== null ? JSON.parse(saved) : true
+      if (saved !== null) return JSON.parse(saved)
     } catch {
-      return true
+      // ignore
     }
+    return typeof window === 'undefined' ? true : window.innerWidth >= 1024
   })
 
   const [copilotOpen, setCopilotOpen] = useState(false)
@@ -327,8 +348,8 @@ export default function Layout() {
           sidebarOpen ? 'lg:ml-72' : 'ml-0'
         }`}
       >
-        {/* Unverified Email Warning Banner */}
-        {isAuthenticated && user && !user.is_verified && (
+        {/* Unverified Email Warning Banner (shown only when server OTP email delivery is active) */}
+        {isAuthenticated && user && !user.is_verified && emailDeliveryConfigured && (
           <div className="mb-6 rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-950/40 via-amber-900/20 to-slate-900/60 p-4 shadow-xl flex flex-wrap items-center justify-between gap-4 animate-in fade-in duration-300">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 shrink-0">

@@ -106,3 +106,13 @@ def test_offline_ollama_on_render_degrades_without_500(monkeypatch):
     )
     assert c.status_code == 200
     assert c.json().get("answer") or c.json().get("reply")
+
+
+def test_email_delivery_configured_recognizes_resend_api_key(monkeypatch):
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_key_123")
+    monkeypatch.setattr(settings, "SMTP_USER", "")
+    monkeypatch.setattr(settings, "SMTP_PASS", "")
+
+    res = client.get("/api/v1/auth/oauth/google/config")
+    assert res.status_code == 200
+    assert res.json()["email_delivery_configured"] is True
