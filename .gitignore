@@ -26,3 +26,19 @@ outputs/
 !.env.example
 *.pem
 *.key
+
+# Node / Vite Build & Dependencies
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Java / Maven Build Artifacts & Local H2 DB
+backend-java/target/
+backend-java/data/
+backend-java/storage/
+
+# Local Runtime Logs & Temp Files
+logs/
+tmp/
+.analyticx_pids.json
+

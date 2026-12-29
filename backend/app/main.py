@@ -36,6 +36,8 @@ from app.models import (  # noqa: F401
 Base.metadata.create_all(bind=engine)
 
 def _migrate_db_columns():
+    if engine.dialect.name != "sqlite":
+        return
     from sqlalchemy import text
     try:
         with engine.connect() as conn:
@@ -100,38 +102,39 @@ async def lifespan(app: FastAPI):
             db.commit()
 
         # Check and migrate SQLite forecast_runs and users columns if missing
-        try:
-            from sqlalchemy import text
-            with engine.connect() as conn:
-                # Migrate users table columns if missing
-                u_info = conn.execute(text("PRAGMA table_info(users)")).fetchall()
-                u_existing = {row[1] for row in u_info}
-                if "google_sub" not in u_existing:
-                    conn.execute(text("ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)"))
-                    try:
-                        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users(google_sub)"))
-                    except Exception:
-                        pass
+        if engine.dialect.name == "sqlite":
+            try:
+                from sqlalchemy import text
+                with engine.connect() as conn:
+                    # Migrate users table columns if missing
+                    u_info = conn.execute(text("PRAGMA table_info(users)")).fetchall()
+                    u_existing = {row[1] for row in u_info}
+                    if "google_sub" not in u_existing:
+                        conn.execute(text("ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)"))
+                        try:
+                            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users(google_sub)"))
+                        except Exception:
+                            pass
 
-                info = conn.execute(text("PRAGMA table_info(forecast_runs)")).fetchall()
-                existing_cols = {row[1] for row in info}
-                new_cols = [
-                    ('group_dimension', 'TEXT'),
-                    ('group_value', 'TEXT'),
-                    ('candidate_models', 'JSON'),
-                    ('backtest_results', 'JSON'),
-                    ('confidence_intervals', 'JSON'),
-                    ('scenarios', 'JSON'),
-                    ('insights', 'JSON'),
-                    ('data_validation', 'JSON'),
-                    ('training_time_ms', 'REAL'),
-                ]
-                for col_name, col_type in new_cols:
-                    if col_name not in existing_cols:
-                        conn.execute(text(f"ALTER TABLE forecast_runs ADD COLUMN {col_name} {col_type}"))
-                conn.commit()
-        except Exception:
-            pass
+                    info = conn.execute(text("PRAGMA table_info(forecast_runs)")).fetchall()
+                    existing_cols = {row[1] for row in info}
+                    new_cols = [
+                        ('group_dimension', 'TEXT'),
+                        ('group_value', 'TEXT'),
+                        ('candidate_models', 'JSON'),
+                        ('backtest_results', 'JSON'),
+                        ('confidence_intervals', 'JSON'),
+                        ('scenarios', 'JSON'),
+                        ('insights', 'JSON'),
+                        ('data_validation', 'JSON'),
+                        ('training_time_ms', 'REAL'),
+                    ]
+                    for col_name, col_type in new_cols:
+                        if col_name not in existing_cols:
+                            conn.execute(text(f"ALTER TABLE forecast_runs ADD COLUMN {col_name} {col_type}"))
+                    conn.commit()
+            except Exception:
+                pass
     except Exception:
         pass
     finally:
@@ -143,10 +146,14 @@ app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
+raw_origins = [o.strip().rstrip("/") for o in settings.CORS_ORIGINS.split(",") if o.strip()]
+has_wildcard = "*" in raw_origins
+origins = [o for o in raw_origins if o != "*"]
+origin_regex = r"^https?://.*$" if has_wildcard else (settings.CORS_ORIGIN_REGEX or None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_origin_regex=origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -171,7 +178,7 @@ for r in [
     dashboards_router.router, visualizations_router.router, llm_router.router,
     agents_router.router, analytics_router.router, forecasting_router.router,
     simulation_router.router, reports_router.router, notifications_router.router,
-    tasks_router.router, ws_router.router, copilot_router.router, context_router.router,
+    tasks_router.router, tasks_router.jobs_router, ws_router.router, copilot_router.router, context_router.router,
     project_insights_router.router,
 ]:
     app.include_router(r, prefix=settings.API_V1_PREFIX)

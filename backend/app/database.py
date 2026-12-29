@@ -6,14 +6,24 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+
+def _normalize_database_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    # Render PostgreSQL connection strings may use deprecated 'postgres://' scheme
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://"):]
+    return url or "sqlite:///./analyticx.db"
+
+
+DATABASE_URL = _normalize_database_url(settings.DATABASE_URL)
+is_sqlite = DATABASE_URL.startswith("sqlite")
 connect_args = {
     "check_same_thread": False,
     "timeout": 30.0,
 } if is_sqlite else {}
 
 engine = create_engine(
-    settings.DATABASE_URL,
+    DATABASE_URL,
     connect_args=connect_args,
     pool_pre_ping=True,
 )

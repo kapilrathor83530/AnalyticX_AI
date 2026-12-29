@@ -1,4 +1,5 @@
-import { api } from '../api/client'
+import { api, API_BASE_URL } from '../api/client'
+import { authService } from './authService'
 import type { CopilotChatResponse, CopilotMessage, LanguageOption, WorkspaceContext } from '../types/copilot'
 
 export interface StreamChatParams {
@@ -54,11 +55,16 @@ export const copilotService = {
     }
 
     try {
-      const response = await fetch('/api/v1/copilot/chat/stream', {
+      const token = authService.getToken()
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
+      const response = await fetch(`${API_BASE_URL}/copilot/chat/stream`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify(payload),
         signal,
       })

@@ -1,4 +1,4 @@
-import { api } from '../api/client'
+import { api, API_BASE_URL } from '../api/client'
 import type { EdaReport, QualityReport, TransformationRecord } from '../types'
 
 export interface CleaningActionRequest {
@@ -81,7 +81,7 @@ export const dataPrepService = {
   },
 
   getExportUrl(datasetId: number, format: 'csv' | 'xlsx' | 'log' | 'report'): string {
-    return `/api/v1/datasets/${datasetId}/export/${format}`
+    return `${API_BASE_URL}/datasets/${datasetId}/export/${format}`
   },
 
   async sendAnalystChat(

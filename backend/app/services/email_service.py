@@ -126,6 +126,47 @@ class EmailService:
             }
 
     @classmethod
+    def _send_via_resend_https(
+        cls,
+        to_email: str,
+        subject: str,
+        html_body: str,
+        text_body: str,
+    ) -> bool:
+        import httpx
+
+        api_key = (settings.RESEND_API_KEY or "").strip()
+        from_addr = (settings.RESEND_FROM or "").strip() or "Analyticx AI <onboarding@resend.dev>"
+        masked_dest = cls.mask_email(to_email)
+        try:
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "from": from_addr,
+                    "to": [to_email],
+                    "subject": subject,
+                    "html": html_body,
+                    "text": text_body,
+                },
+                timeout=15.0,
+            )
+            if resp.status_code >= 400:
+                detail = resp.text[:250]
+                logger.error(f"[EmailService - Resend Failure] HTTP {resp.status_code} for {masked_dest}: {detail}")
+                raise EmailDeliveryError(f"Resend email API rejected delivery (HTTP {resp.status_code}).")
+            logger.info(f"[EmailService - Success] Dispatched email to {masked_dest} via Resend HTTPS API.")
+            return True
+        except EmailDeliveryError:
+            raise
+        except Exception as exc:
+            logger.error(f"[EmailService - Resend Error] Failed sending to {masked_dest}: {exc}")
+            raise EmailDeliveryError(f"Failed delivering email via Resend HTTPS API: {exc}") from exc
+
+    @classmethod
     def send_email(
         cls,
         to_email: str,
@@ -134,8 +175,8 @@ class EmailService:
         text_body: str,
     ) -> bool:
         """
-        Sends an email via real Gmail SMTP with TLS/STARTTLS.
-        Raises EmailDeliveryError if SMTP is unconfigured or if delivery fails.
+        Sends an email via Resend HTTPS API (when RESEND_API_KEY is configured)
+        or Gmail SMTP with TLS/STARTTLS. Raises EmailDeliveryError if delivery fails.
         In test mode (EMAIL_PROVIDER='test'), safely captures email in-memory.
         """
         email_record = {
@@ -152,7 +193,11 @@ class EmailService:
             logger.info(f"[EmailService - Test Mode] Captured email to {cls.mask_email(to_email)} with subject '{subject}'")
             return True
 
-        # 2. If SMTP credentials are missing in real / production mode, reject with clear instructions
+        # 2. Prefer HTTPS API (port 443) when RESEND_API_KEY is configured (works on Render Free tier)
+        if (settings.RESEND_API_KEY or "").strip():
+            return cls._send_via_resend_https(to_email, subject, html_body, text_body)
+
+        # 3. If SMTP credentials are missing in real / production mode, reject with clear instructions
         if not cls.is_configured():
             masked_dest = cls.mask_email(to_email)
             logger.error(
@@ -161,7 +206,7 @@ class EmailService:
             )
             raise EmailDeliveryError(
                 "Gmail SMTP credentials are not configured in backend/.env. "
-                "Please set SMTP_USER (your Gmail address) and SMTP_PASS (16-character Google App Password) "
+                "Set SMTP_USER and SMTP_PASS (or RESEND_API_KEY for HTTPS port-443 delivery on Render Free) "
                 "to deliver verification emails."
             )
 
@@ -215,7 +260,7 @@ class EmailService:
             logger.error(f"[EmailService - Connection Failure] SMTP connection to {settings.SMTP_HOST}:{settings.SMTP_PORT} failed: {exc}")
             raise EmailDeliveryError(
                 f"Could not connect to Gmail SMTP server ({settings.SMTP_HOST}:{settings.SMTP_PORT}): {exc}. "
-                "Please verify internet connectivity and port 587 access."
+                "Note: Render Free web services block outbound SMTP port 587 — set RESEND_API_KEY to send via HTTPS (port 443), or verify local internet/port 587 access."
             ) from exc
         except Exception as exc:
             logger.error(f"[EmailService - Delivery Error] Gmail SMTP delivery to {masked_dest} failed: {exc}", exc_info=False)

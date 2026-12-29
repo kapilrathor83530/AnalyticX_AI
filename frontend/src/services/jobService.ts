@@ -1,4 +1,4 @@
-import { api } from '../api/client'
+import { api, API_BASE_URL } from '../api/client'
 
 export type JobState =
   | 'QUEUED'
@@ -131,7 +131,7 @@ export const jobService = {
 
     if (typeof EventSource !== 'undefined') {
       try {
-        source = new EventSource(`/api/v1/jobs/${jobId}/events`, { withCredentials: true })
+        source = new EventSource(`${API_BASE_URL}/jobs/${jobId}/events`, { withCredentials: true })
         source.addEventListener('job_update', (evt) => {
           if (closed) return
           try {

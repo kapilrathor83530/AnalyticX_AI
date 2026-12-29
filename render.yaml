@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: analyticx-ai-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:///./analyticx.db
+      - key: UPLOAD_DIR
+        value: ./storage/uploads
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SECRET_KEY
+        generateValue: true
+      - key: REQUIRE_AUTH
+        value: "false"
+      - key: CORS_ORIGINS
+        value: "http://localhost:5173"
+      - key: CORS_ORIGIN_REGEX
+        value: "^https://.*\\.netlify\\.app$|^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$"
+      - key: EMAIL_PROVIDER
+        value: smtp
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: OLLAMA_BASE_URL
+        value: http://127.0.0.1:11434

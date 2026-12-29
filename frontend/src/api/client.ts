@@ -1,8 +1,21 @@
 import axios from 'axios'
 import { authService } from '../services/authService'
 
+export function resolveApiBaseUrl(rawUrl: string | undefined = import.meta.env.VITE_API_URL): string {
+  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '')
+  if (!trimmed) {
+    return '/api/v1'
+  }
+  if (trimmed.endsWith('/api/v1') || trimmed.endsWith('/api')) {
+    return trimmed
+  }
+  return `${trimmed}/api/v1`
+}
+
+export const API_BASE_URL = resolveApiBaseUrl()
+
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api/v1',
+  baseURL: API_BASE_URL,
   timeout: 120000,
 })
 
