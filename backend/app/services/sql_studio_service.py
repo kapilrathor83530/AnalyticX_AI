@@ -152,7 +152,8 @@ def generate_sql_from_natural_language(
         else:
             # Audit missing counts across all columns
             sub_clauses = [f'SUM(CASE WHEN "{c}" IS NULL OR "{c}" = \'\' THEN 1 ELSE 0 END) AS "{c}_missing_count"' for c in col_names[:10]]
-            sql = f'SELECT\n  {",\n  ".join(sub_clauses)}\nFROM {table_name};'
+            sub_clauses_sql = ",\n  ".join(sub_clauses)
+            sql = f'SELECT\n  {sub_clauses_sql}\nFROM {table_name};'
             explanation = "Audits and sums the missing and null occurrences across the primary dataset columns."
             columns_used = col_names[:10]
 
