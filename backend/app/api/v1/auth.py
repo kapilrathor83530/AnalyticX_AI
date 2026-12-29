@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import hmac
 import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
@@ -6,7 +7,7 @@ import uuid
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -25,6 +26,14 @@ from app.core.security import (
     hash_password,
     is_google_oauth_configured,
     verify_password,
+)
+from app.core.two_factor import (
+    build_otpauth_uri,
+    create_2fa_challenge_token,
+    decode_2fa_challenge_token,
+    generate_qr_svg_data_uri,
+    generate_totp_secret,
+    verify_totp_code,
 )
 from app.database import get_db
 from app.models.user import User
@@ -46,6 +55,10 @@ from app.schemas.user import (
     SignupRequest,
     SmtpTestResponse,
     TokenResponse,
+    TwoFactorCodeRequest,
+    TwoFactorSetupResponse,
+    TwoFactorStatusResponse,
+    TwoFactorVerifyLoginRequest,
     UserLogin,
     UserRead,
     UserRegister,
@@ -114,15 +127,40 @@ def register(request: Request, payload: UserRegister, db: Session = Depends(get_
     )
 
 
-@router.post("/login", response_model=TokenResponse)
+def _issue_session_or_2fa(
+    user: User,
+    remember_me: bool = False,
+) -> Union[TokenResponse, Dict[str, Any]]:
+    """Issues JWT tokens, or returns a signed pending-2FA challenge when 2SV is active."""
+    if getattr(user, "two_factor_enabled", False) and getattr(user, "two_factor_secret", None):
+        method = getattr(user, "two_factor_method", None) or "totp"
+        return {
+            "two_factor_required": True,
+            "two_factor_method": method,
+            "challenge_token": create_2fa_challenge_token(user.id, method=method, remember_me=remember_me),
+            "masked_email": mask_email(user.email),
+            "message": "2-Step Verification is enabled. Enter the 6-digit code from your Authenticator app.",
+        }
+    return TokenResponse(
+        access_token=create_access_token(str(user.id)),
+        refresh_token=create_refresh_token(str(user.id), remember_me=remember_me),
+        user=UserRead.model_validate(user),
+    )
+
+
+@router.post("/login", response_model=Union[TokenResponse, Dict[str, Any]])
 @limiter.limit("30/minute")
 def login(request: Request, payload: UserLogin, db: Session = Depends(get_db)):
-    """Authenticates user with non-enumerating error responses and records session."""
+    """Authenticates user with non-enumerating error responses and enforces 2FA when enabled."""
     user = user_repo.get_by_email(db, payload.email)
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Your account has been deactivated. Please contact support.")
+
+    remember = bool(payload.remember_me)
+    if getattr(user, "two_factor_enabled", False) and getattr(user, "two_factor_secret", None):
+        return _issue_session_or_2fa(user, remember_me=remember)
 
     # Record last login timestamp
     user.last_login_at = datetime.utcnow()
@@ -137,12 +175,7 @@ def login(request: Request, payload: UserLogin, db: Session = Depends(get_db)):
         description=f"Authenticated from {request.client.host if request.client else 'client'}",
     )
 
-    remember = bool(payload.remember_me)
-    return TokenResponse(
-        access_token=create_access_token(str(user.id)),
-        refresh_token=create_refresh_token(str(user.id), remember_me=remember),
-        user=UserRead.model_validate(user),
-    )
+    return _issue_session_or_2fa(user, remember_me=remember)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -293,7 +326,7 @@ def _complete_google_authenticated_login(
     name: Optional[str] = None,
     avatar_url: Optional[str] = None,
     method: str = "Google Sign-In",
-) -> TokenResponse:
+) -> Union[TokenResponse, Dict[str, Any]]:
     norm_email = email.strip().lower()
 
     # 1. Search by stable Google subject identifier (sub)
@@ -356,6 +389,12 @@ def _complete_google_authenticated_login(
         user.full_name = name
     if avatar_url and not user.avatar_url:
         user.avatar_url = avatar_url
+    db.commit()
+    db.refresh(user)
+
+    if getattr(user, "two_factor_enabled", False) and getattr(user, "two_factor_secret", None):
+        return _issue_session_or_2fa(user)
+
     user.last_login_at = datetime.utcnow()
     db.commit()
     db.refresh(user)
@@ -368,11 +407,7 @@ def _complete_google_authenticated_login(
         description=f"Authenticated and verified via Google ({norm_email}).",
     )
 
-    return TokenResponse(
-        access_token=create_access_token(str(user.id)),
-        refresh_token=create_refresh_token(str(user.id)),
-        user=UserRead.model_validate(user),
-    )
+    return _issue_session_or_2fa(user)
 
 
 # ---------------------------------------------------------------------------
@@ -580,8 +615,8 @@ def resend_otp(
     )
 
 
-@router.post("/verify-otp", response_model=TokenResponse)
-@router.post("/otp/verify", response_model=TokenResponse)
+@router.post("/verify-otp", response_model=Union[TokenResponse, Dict[str, Any]])
+@router.post("/otp/verify", response_model=Union[TokenResponse, Dict[str, Any]])
 @limiter.limit("12/minute")
 def verify_email_otp(
     request: Request,
@@ -668,10 +703,139 @@ def verify_email_otp(
             description=f"Authenticated using verified one-time email code ({email}).",
         )
 
+    return _issue_session_or_2fa(user)
+
+
+@router.post("/2fa/verify", response_model=TokenResponse)
+@limiter.limit("15/minute")
+def verify_two_factor_login(
+    request: Request,
+    payload: TwoFactorVerifyLoginRequest,
+    db: Session = Depends(get_db),
+):
+    """Completes sign-in after verifying the 6-digit TOTP code against a pending 2FA challenge token."""
+    token_data = decode_2fa_challenge_token(payload.challenge_token)
+    if not token_data:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="2-Step Verification session expired or invalid. Please sign in again.",
+        )
+
+    user = user_repo.get_by_id(db, int(token_data["sub"]))
+    if not user or not user.is_active or not user.two_factor_enabled or not user.two_factor_secret:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="2-Step Verification is not active for this account.",
+        )
+
+    if not verify_totp_code(user.two_factor_secret, payload.code):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid 6-digit authenticator code. Please check your Authenticator app and try again.",
+        )
+
+    user.last_login_at = datetime.utcnow()
+    user.last_login_method = "2fa_totp"
+    db.commit()
+    db.refresh(user)
+
+    record_activity(
+        db=db,
+        user_id=user.id,
+        action_type="login",
+        title="Signed In (2-Step Verified)",
+        description=f"Completed 2-Step Verification from {request.client.host if request.client else 'client'}.",
+    )
+
+    remember_me = bool(token_data.get("remember_me", False))
     return TokenResponse(
         access_token=create_access_token(str(user.id)),
-        refresh_token=create_refresh_token(str(user.id)),
+        refresh_token=create_refresh_token(str(user.id), remember_me=remember_me),
         user=UserRead.model_validate(user),
+    )
+
+
+@router.post("/2fa/setup", response_model=TwoFactorSetupResponse)
+def setup_two_factor(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Generates a new TOTP secret and local QR code SVG for Authenticator setup."""
+    secret = generate_totp_secret()
+    current_user.two_factor_secret = secret
+    current_user.two_factor_method = "totp"
+    db.commit()
+
+    uri = build_otpauth_uri(current_user.email, secret)
+    return TwoFactorSetupResponse(
+        secret=secret,
+        otpauth_uri=uri,
+        qr_svg_data_uri=generate_qr_svg_data_uri(uri),
+        already_enabled=bool(current_user.two_factor_enabled),
+    )
+
+
+@router.post("/2fa/confirm", response_model=TwoFactorStatusResponse)
+def confirm_two_factor_setup(
+    payload: TwoFactorCodeRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Verifies the first 6-digit Authenticator code and activates 2-Step Verification."""
+    if not current_user.two_factor_secret:
+        raise HTTPException(status_code=400, detail="Initiate 2-Step Verification setup before confirming.")
+    if not verify_totp_code(current_user.two_factor_secret, payload.code):
+        raise HTTPException(status_code=400, detail="Invalid 6-digit Authenticator code. Ensure device time is synced.")
+
+    current_user.two_factor_enabled = True
+    current_user.two_factor_method = "totp"
+    db.commit()
+    db.refresh(current_user)
+
+    record_activity(
+        db=db,
+        user_id=current_user.id,
+        action_type="2fa_enabled",
+        title="2-Step Verification Enabled",
+        description="Authenticator App 2-Step Verification is now protecting your account.",
+    )
+    return TwoFactorStatusResponse(
+        enabled=True,
+        method="totp",
+        message="2-Step Verification (Authenticator App) is now active!",
+        user=UserRead.model_validate(current_user),
+    )
+
+
+@router.post("/2fa/disable", response_model=TwoFactorStatusResponse)
+def disable_two_factor(
+    payload: TwoFactorCodeRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Disables 2-Step Verification after confirming a valid Authenticator code."""
+    if not current_user.two_factor_enabled or not current_user.two_factor_secret:
+        raise HTTPException(status_code=400, detail="2-Step Verification is not enabled on this account.")
+    if not verify_totp_code(current_user.two_factor_secret, payload.code):
+        raise HTTPException(status_code=400, detail="Invalid 6-digit Authenticator code.")
+
+    current_user.two_factor_enabled = False
+    current_user.two_factor_secret = None
+    db.commit()
+    db.refresh(current_user)
+
+    record_activity(
+        db=db,
+        user_id=current_user.id,
+        action_type="2fa_disabled",
+        title="2-Step Verification Disabled",
+        description="Authenticator App 2-Step Verification was turned off.",
+    )
+    return TwoFactorStatusResponse(
+        enabled=False,
+        method="totp",
+        message="2-Step Verification has been disabled.",
+        user=UserRead.model_validate(current_user),
     )
 
 
@@ -969,6 +1133,8 @@ async def google_oauth_callback(
 
     if not email:
         raise HTTPException(status_code=400, detail="Google did not return a valid email address.")
+    if not user_info.get("email_verified", False):
+        raise HTTPException(status_code=400, detail="The Google account email is not verified by Google.")
 
     norm_email = email.strip().lower()
 
@@ -1011,8 +1177,18 @@ async def google_oauth_callback(
 
 
 @router.post("/oauth/google/configure")
-def configure_google_oauth(payload: GoogleConfigureRequest):
-    """Saves Google OAuth Client ID and Secret to backend/.env and activates them immediately."""
+def configure_google_oauth(
+    payload: GoogleConfigureRequest,
+    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+):
+    """Saves Google OAuth Client ID and Secret when authorized by ADMIN_API_KEY."""
+    configured_key = (settings.ADMIN_API_KEY or "").strip()
+    if not configured_key or not x_admin_key or not hmac.compare_digest(x_admin_key.strip(), configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment variables or provide valid X-Admin-Key.",
+        )
+
     cid = payload.client_id.strip()
     csecret = payload.client_secret.strip()
 

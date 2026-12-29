@@ -57,10 +57,14 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
 
-    # SMTP & Gmail Delivery Settings (plus HTTPS Resend fallback for Render Free tier)
-    EMAIL_PROVIDER: str = "smtp"  # "smtp", "resend", "console", "test"
+    # SMTP & Gmail Delivery Settings (plus HTTPS port-443 providers for Render Free tier)
+    EMAIL_PROVIDER: str = "smtp"  # "smtp", "resend", "brevo", "webhook", "console", "test"
     RESEND_API_KEY: str = ""
     RESEND_FROM: str = ""
+    BREVO_API_KEY: str = ""
+    BREVO_FROM: str = ""
+    EMAIL_WEBHOOK_URL: str = ""
+    EMAIL_WEBHOOK_SECRET: str = ""
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_SECURE: bool = False

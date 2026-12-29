@@ -1,14 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { authService } from '../services/authService'
-import type { GoogleAuthResponse, User } from '../types/auth'
+import type { GoogleAuthResponse, TwoFactorChallengeResponse, User } from '../types/auth'
 
 interface AuthContextValue {
   user: User | null
   loading: boolean
   isAuthenticated: boolean
-  login: (email: string, password: string, rememberMe?: boolean) => Promise<User>
+  login: (email: string, password: string, rememberMe?: boolean) => Promise<User | TwoFactorChallengeResponse>
   register: (email: string, password: string, fullName?: string) => Promise<User>
-  loginWithOtp: (challengeId: string, email: string, code: string, fullName?: string) => Promise<User>
+  loginWithOtp: (challengeId: string, email: string, code: string, fullName?: string) => Promise<User | TwoFactorChallengeResponse>
+  verifyTwoFactorLogin: (challengeToken: string, code: string) => Promise<User>
   loginWithGoogle: (payload: { email?: string; name?: string; credential?: string }) => Promise<GoogleAuthResponse>
   handleGoogleCallback: (code: string, redirectUri: string) => Promise<GoogleAuthResponse>
   setUser: React.Dispatch<React.SetStateAction<User | null>>
@@ -44,10 +45,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refresh()
   }, [refresh])
 
-  async function login(email: string, password: string, rememberMe: boolean = false): Promise<User> {
+  async function login(email: string, password: string, rememberMe: boolean = false): Promise<User | TwoFactorChallengeResponse> {
     const response = await authService.login(email, password, rememberMe)
-    setUser(response.user)
-    return response.user
+    if ('user' in response) {
+      setUser(response.user)
+      return response.user
+    }
+    return response
   }
 
   async function register(email: string, password: string, fullName?: string): Promise<User> {
@@ -56,8 +60,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return response.user
   }
 
-  async function loginWithOtp(challengeId: string, email: string, code: string, fullName?: string): Promise<User> {
+  async function loginWithOtp(challengeId: string, email: string, code: string, fullName?: string): Promise<User | TwoFactorChallengeResponse> {
     const response = await authService.verifyOtp(challengeId, email, code, fullName)
+    if ('user' in response) {
+      setUser(response.user)
+      return response.user
+    }
+    return response
+  }
+
+  async function verifyTwoFactorLogin(challengeToken: string, code: string): Promise<User> {
+    const response = await authService.verifyTwoFactorLogin(challengeToken, code)
     setUser(response.user)
     return response.user
   }
@@ -92,6 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         register,
         loginWithOtp,
+        verifyTwoFactorLogin,
         loginWithGoogle,
         handleGoogleCallback,
         setUser,

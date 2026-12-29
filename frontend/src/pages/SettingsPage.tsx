@@ -22,7 +22,7 @@ import VerifyEmailModal from '../components/auth/VerifyEmailModal'
 import { getErrorMessage } from '../api/client'
 import { useAuth } from '../contexts/AuthContext'
 import { authService } from '../services/authService'
-import type { UserPreferences } from '../types/auth'
+import type { TwoFactorSetupResponse, UserPreferences } from '../types/auth'
 
 type SettingsTab = 'profile' | 'security' | 'preferences' | 'data'
 
@@ -47,6 +47,11 @@ export default function SettingsPage() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [passwordSaving, setPasswordSaving] = useState(false)
+
+  // 2-Step Verification (TOTP Authenticator) State
+  const [twoFaSetup, setTwoFaSetup] = useState<TwoFactorSetupResponse | null>(null)
+  const [twoFaCode, setTwoFaCode] = useState('')
+  const [twoFaBusy, setTwoFaBusy] = useState(false)
 
   // Preferences State
   const userPrefs: UserPreferences = user?.preferences || {}
@@ -137,6 +142,58 @@ export default function SettingsPage() {
       showBanner(getErrorMessage(err), true)
     } finally {
       setPasswordSaving(false)
+    }
+  }
+
+  async function handleStartTwoFactorSetup() {
+    setTwoFaBusy(true)
+    try {
+      const data = await authService.setupTwoFactor()
+      setTwoFaSetup(data)
+      setTwoFaCode('')
+    } catch (err) {
+      showBanner(getErrorMessage(err), true)
+    } finally {
+      setTwoFaBusy(false)
+    }
+  }
+
+  async function handleConfirmTwoFactor(e: React.FormEvent) {
+    e.preventDefault()
+    if (twoFaCode.trim().length !== 6) {
+      showBanner('Enter the 6-digit code from your Authenticator app.', true)
+      return
+    }
+    setTwoFaBusy(true)
+    try {
+      const res = await authService.confirmTwoFactor(twoFaCode.trim())
+      if (res.user) setUser(res.user)
+      setTwoFaSetup(null)
+      setTwoFaCode('')
+      showBanner(res.message)
+    } catch (err) {
+      showBanner(getErrorMessage(err), true)
+    } finally {
+      setTwoFaBusy(false)
+    }
+  }
+
+  async function handleDisableTwoFactor(e: React.FormEvent) {
+    e.preventDefault()
+    if (twoFaCode.trim().length !== 6) {
+      showBanner('Enter a valid 6-digit Authenticator code to disable 2-Step Verification.', true)
+      return
+    }
+    setTwoFaBusy(true)
+    try {
+      const res = await authService.disableTwoFactor(twoFaCode.trim())
+      if (res.user) setUser(res.user)
+      setTwoFaCode('')
+      showBanner(res.message)
+    } catch (err) {
+      showBanner(getErrorMessage(err), true)
+    } finally {
+      setTwoFaBusy(false)
     }
   }
 
@@ -408,6 +465,114 @@ export default function SettingsPage() {
               </button>
             </div>
           </form>
+
+          {/* 2-Step Verification (TOTP Authenticator) */}
+          <div className="pt-6 border-t border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                  <ShieldCheck size={16} className="text-cyan-400" />
+                  <span>2-Step Verification (Authenticator App)</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Protect Password, Email OTP, and Google Sign-In logins with Google Authenticator / Microsoft Authenticator.
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-[10px] font-bold uppercase tracking-wider border ${
+                  user?.two_factor_enabled
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                {user?.two_factor_enabled ? 'Enabled' : 'Not Enabled'}
+              </span>
+            </div>
+
+            {user?.two_factor_enabled ? (
+              <form onSubmit={handleDisableTwoFactor} className="rounded-2xl border border-emerald-500/20 bg-emerald-950/10 p-4 space-y-3 max-w-xl">
+                <p className="text-xs text-slate-300">
+                  2-Step Verification is active. To turn it off, confirm with a current 6-digit code from your Authenticator app:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    placeholder="6-digit code"
+                    value={twoFaCode}
+                    onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, ''))}
+                    className="w-40 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 font-mono tracking-widest outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={twoFaBusy || twoFaCode.length !== 6}
+                    className="rounded-xl border border-red-500/30 bg-red-500/15 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50 transition"
+                  >
+                    {twoFaBusy ? 'Disabling...' : 'Disable 2-Step Verification'}
+                  </button>
+                </div>
+              </form>
+            ) : twoFaSetup ? (
+              <form onSubmit={handleConfirmTwoFactor} className="rounded-2xl border border-cyan-500/30 bg-slate-900/70 p-4 space-y-4 max-w-xl">
+                <div className="flex flex-col sm:flex-row items-center gap-4">
+                  <img
+                    src={twoFaSetup.qr_svg_data_uri}
+                    alt="Scan with Authenticator App"
+                    className="h-36 w-36 rounded-xl bg-white p-2 shrink-0"
+                  />
+                  <div className="space-y-2 text-xs text-slate-300">
+                    <p className="font-semibold text-slate-100">1. Scan QR Code in Google Authenticator</p>
+                    <p className="text-[11px] text-slate-400">
+                      Or enter this setup key manually:
+                    </p>
+                    <div className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-cyan-300 select-all break-all">
+                      {twoFaSetup.secret}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    required
+                    placeholder="Enter 6-digit code"
+                    value={twoFaCode}
+                    onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, ''))}
+                    className="w-44 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 font-mono tracking-widest outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={twoFaBusy || twoFaCode.length !== 6}
+                    className="rounded-xl bg-cyan-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-300 disabled:opacity-50 transition"
+                  >
+                    {twoFaBusy ? 'Activating...' : 'Verify & Activate 2SV'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTwoFaSetup(null)
+                      setTwoFaCode('')
+                    }}
+                    className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-400 hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div>
+                <button
+                  type="button"
+                  onClick={handleStartTwoFactorSetup}
+                  disabled={twoFaBusy}
+                  className="inline-flex items-center gap-2 rounded-xl bg-cyan-400/15 border border-cyan-400/30 px-4 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-400/25 transition"
+                >
+                  <ShieldCheck size={14} />
+                  <span>{twoFaBusy ? 'Generating Secret...' : 'Enable 2-Step Verification'}</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Session Overview */}
           <div className="pt-6 border-t border-slate-800 space-y-3">

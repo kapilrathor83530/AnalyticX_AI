@@ -654,7 +654,7 @@ export default function RegisterPage() {
 
               <button
                 type="submit"
-                disabled={loading || !email.trim()}
+                disabled={loading || !email.trim() || emailDeliveryConfigured === false}
                 className="w-full rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-cyan-500/20 hover:from-cyan-300 hover:to-blue-400 transition disabled:opacity-60 flex items-center justify-center gap-2"
               >
                 {loading ? (

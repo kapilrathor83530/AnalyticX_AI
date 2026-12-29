@@ -122,4 +122,35 @@ describe('Authentication Pages', () => {
     })
     expect(signupSpy).not.toHaveBeenCalled()
   })
+
+  it('prompts for 2-Step Verification code when backend returns two_factor_required', async () => {
+    vi.spyOn(authService, 'getGoogleConfig').mockResolvedValue({
+      configured: false,
+      client_id: null,
+      email_delivery_configured: false,
+      instructions: 'Disabled',
+    })
+    vi.spyOn(authService, 'login').mockResolvedValue({
+      two_factor_required: true,
+      two_factor_method: 'totp',
+      challenge_token: 'pending-2fa-jwt',
+      masked_email: 'u***@example.com',
+      message: 'Enter code',
+    })
+
+    renderWithAuth(<LoginPage />)
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('analyst@example.com')).toBeDefined()
+    })
+
+    fireEvent.change(screen.getByPlaceholderText('analyst@example.com'), { target: { value: 'user@example.com' } })
+    fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'StrongPass1!' } })
+    fireEvent.click(screen.getByRole('button', { name: /Sign In to Workspace/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('2-Step Verification')).toBeDefined()
+      expect(screen.getByPlaceholderText('••••••')).toBeDefined()
+    })
+  })
 })

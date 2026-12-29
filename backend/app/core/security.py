@@ -30,6 +30,9 @@ def create_access_token(subject: str, expires_minutes: Optional[int] = None) -> 
 def decode_token(token: str) -> Optional[str]:
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        # Reject pending challenge tokens so incomplete 2FA / linking cannot authenticate sessions
+        if payload.get("type") in ("2fa_pending", "google_link"):
+            return None
         return payload.get("sub")
     except JWTError:
         return None

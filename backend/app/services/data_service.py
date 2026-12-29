@@ -1,9 +1,10 @@
 import csv
 import threading
 import uuid
+import zlib
 from collections import OrderedDict
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 import pandas as pd
 from fastapi import UploadFile
@@ -158,8 +159,29 @@ def load_dataframe_from_path(path: Path) -> pd.DataFrame:
     raise ValueError(f"Unsupported file type: {ext}")
 
 
-def _dataset_cache_identity(dataset) -> tuple[str, int, Path]:
+def compress_file_for_db(path: Path, max_compressed_bytes: int = 8 * 1024 * 1024) -> Optional[bytes]:
+    """Compresses raw dataset file bytes with zlib for persistent DB backup across restarts."""
+    try:
+        if not path or not path.exists():
+            return None
+        compressed = zlib.compress(path.read_bytes(), level=6)
+        return compressed if len(compressed) <= max_compressed_bytes else None
+    except Exception:
+        return None
+
+
+def ensure_dataset_file_on_disk(dataset) -> Path:
+    """Restores a dataset file from DB compressed backup if ephemeral container disk wiped it."""
     path = Path(dataset.stored_path) if getattr(dataset, "stored_path", None) else Path(f"mem_{getattr(dataset, 'id', 0)}")
+    blob = getattr(dataset, "file_content_zlib", None)
+    if not path.exists() and blob:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(zlib.decompress(blob))
+    return path
+
+
+def _dataset_cache_identity(dataset) -> tuple[str, int, Path]:
+    path = ensure_dataset_file_on_disk(dataset)
     mtime_ns = path.stat().st_mtime_ns if path.exists() else 0
     version = getattr(dataset, "version", 1)
     cache_key = f"{getattr(dataset, 'id', 0)}_v{version}_{str(path.resolve())}"
@@ -167,7 +189,7 @@ def _dataset_cache_identity(dataset) -> tuple[str, int, Path]:
 
 
 def load_dataset_df(dataset) -> pd.DataFrame:
-    path = Path(dataset.stored_path)
+    path = ensure_dataset_file_on_disk(dataset)
     key = str(path.resolve())
     mtime_ns = path.stat().st_mtime_ns if path.exists() else 0
     with _CACHE_LOCK:

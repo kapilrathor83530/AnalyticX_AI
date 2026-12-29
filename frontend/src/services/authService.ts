@@ -3,10 +3,13 @@ import type {
   ActivityItem,
   GoogleAuthResponse,
   GoogleOAuthConfig,
+  LoginResponse,
   NotificationListResponse,
   OnboardingPayload,
   OtpSendResponse,
   TokenResponse,
+  TwoFactorSetupResponse,
+  TwoFactorStatusResponse,
   User,
   UserPreferencesUpdate,
   UserProfileUpdate,
@@ -38,13 +41,39 @@ export const authService = {
     return response.data
   },
 
-  async login(email: string, password: string, rememberMe: boolean = false): Promise<TokenResponse> {
-    const response = await api.post<TokenResponse>('/auth/login', {
+  async login(email: string, password: string, rememberMe: boolean = false): Promise<LoginResponse> {
+    const response = await api.post<LoginResponse>('/auth/login', {
       email,
       password,
       remember_me: rememberMe,
     })
+    if ('access_token' in response.data) {
+      this.setToken(response.data.access_token)
+    }
+    return response.data
+  },
+
+  async verifyTwoFactorLogin(challengeToken: string, code: string): Promise<TokenResponse> {
+    const response = await api.post<TokenResponse>('/auth/2fa/verify', {
+      challenge_token: challengeToken,
+      code,
+    })
     this.setToken(response.data.access_token)
+    return response.data
+  },
+
+  async setupTwoFactor(): Promise<TwoFactorSetupResponse> {
+    const response = await api.post<TwoFactorSetupResponse>('/auth/2fa/setup')
+    return response.data
+  },
+
+  async confirmTwoFactor(code: string): Promise<TwoFactorStatusResponse> {
+    const response = await api.post<TwoFactorStatusResponse>('/auth/2fa/confirm', { code })
+    return response.data
+  },
+
+  async disableTwoFactor(code: string): Promise<TwoFactorStatusResponse> {
+    const response = await api.post<TwoFactorStatusResponse>('/auth/2fa/disable', { code })
     return response.data
   },
 
@@ -194,14 +223,16 @@ export const authService = {
     return response.data
   },
 
-  async verifyOtp(challengeId: string, email: string, code: string, fullName?: string): Promise<TokenResponse> {
-    const response = await api.post<TokenResponse>('/auth/verify-otp', {
+  async verifyOtp(challengeId: string, email: string, code: string, fullName?: string): Promise<LoginResponse> {
+    const response = await api.post<LoginResponse>('/auth/verify-otp', {
       challenge_id: challengeId,
       email,
       code,
       full_name: fullName,
     })
-    this.setToken(response.data.access_token)
+    if ('access_token' in response.data) {
+      this.setToken(response.data.access_token)
+    }
     return response.data
   },
 

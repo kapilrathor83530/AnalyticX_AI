@@ -23,8 +23,12 @@ export interface User {
   preferences: UserPreferences
   onboarding_completed: boolean
   avatar_url?: string | null
+  timezone?: string
+  preferred_language?: string
   last_login_at?: string | null
   last_login_method?: string | null
+  two_factor_enabled?: boolean
+  two_factor_method?: string
   created_at: string
 }
 
@@ -130,4 +134,28 @@ export interface SmtpTestResponse {
   error_detail?: string | null
 }
 
-export type GoogleAuthResponse = TokenResponse | GoogleLinkChallengeResponse
+export interface TwoFactorChallengeResponse {
+  two_factor_required: true
+  two_factor_method: string
+  challenge_token: string
+  masked_email: string
+  message: string
+}
+
+export interface TwoFactorSetupResponse {
+  secret: string
+  otpauth_uri: string
+  qr_svg_data_uri: string
+  already_enabled: boolean
+}
+
+export interface TwoFactorStatusResponse {
+  enabled: boolean
+  method: string
+  message: string
+  user?: User | null
+}
+
+export type LoginResponse = TokenResponse | TwoFactorChallengeResponse
+
+export type GoogleAuthResponse = TokenResponse | GoogleLinkChallengeResponse | TwoFactorChallengeResponse

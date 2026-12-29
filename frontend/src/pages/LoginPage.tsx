@@ -20,10 +20,10 @@ import AccountLinkingModal from '../components/auth/AccountLinkingModal'
 import GoogleAuthModal from '../components/auth/GoogleAuthModal'
 import { useAuth } from '../contexts/AuthContext'
 import { authService } from '../services/authService'
-import type { GoogleLinkChallengeResponse } from '../types/auth'
+import type { GoogleLinkChallengeResponse, TwoFactorChallengeResponse } from '../types/auth'
 
 export default function LoginPage() {
-  const { login, loginWithOtp, handleGoogleCallback } = useAuth()
+  const { login, loginWithOtp, verifyTwoFactorLogin, handleGoogleCallback } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -68,6 +68,8 @@ export default function LoginPage() {
     instructions: string
   } | null>(null)
   const [linkingChallenge, setLinkingChallenge] = useState<GoogleLinkChallengeResponse | null>(null)
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<TwoFactorChallengeResponse | null>(null)
+  const [twoFactorCode, setTwoFactorCode] = useState('')
 
   // Detect email delivery availability on mount; fall back to Password tab when OTP mail isn't configured
   useEffect(() => {
@@ -122,6 +124,8 @@ export default function LoginPage() {
           window.history.replaceState({}, document.title, window.location.pathname)
           if ('account_linking_required' in res && res.account_linking_required) {
             setLinkingChallenge(res as GoogleLinkChallengeResponse)
+          } else if ('two_factor_required' in res && res.two_factor_required) {
+            setTwoFactorChallenge(res)
           } else if ('user' in res) {
             if (!res.user.onboarding_completed) {
               navigate('/onboarding')
@@ -146,9 +150,13 @@ export default function LoginPage() {
     setError('')
     setLoading(true)
     try {
-      const user = await login(email.trim(), password, rememberMe)
+      const res = await login(email.trim(), password, rememberMe)
+      if ('challenge_token' in res) {
+        setTwoFactorChallenge(res)
+        return
+      }
       const fromPath = (location.state as any)?.from?.pathname
-      const target = !user.onboarding_completed ? '/onboarding' : (fromPath || '/workspace')
+      const target = !res.onboarding_completed ? '/onboarding' : (fromPath || '/workspace')
       navigate(target)
     } catch (err) {
       const msg = getErrorMessage(err)
@@ -196,7 +204,31 @@ export default function LoginPage() {
     setError('')
     setLoading(true)
     try {
-      const user = await loginWithOtp(otpChallengeId, otpEmail.trim(), otpCode.trim())
+      const res = await loginWithOtp(otpChallengeId, otpEmail.trim(), otpCode.trim())
+      if ('challenge_token' in res) {
+        setTwoFactorChallenge(res)
+        return
+      }
+      const fromPath = (location.state as any)?.from?.pathname
+      const target = !res.onboarding_completed ? '/onboarding' : (fromPath || '/workspace')
+      navigate(target)
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleVerifyTwoFactor(e: React.FormEvent) {
+    e.preventDefault()
+    if (!twoFactorChallenge || twoFactorCode.trim().length !== 6) {
+      setError('Please enter the 6-digit code from your Authenticator app.')
+      return
+    }
+    setError('')
+    setLoading(true)
+    try {
+      const user = await verifyTwoFactorLogin(twoFactorChallenge.challenge_token, twoFactorCode.trim())
       const fromPath = (location.state as any)?.from?.pathname
       const target = !user.onboarding_completed ? '/onboarding' : (fromPath || '/workspace')
       navigate(target)
@@ -304,7 +336,60 @@ export default function LoginPage() {
             </div>
           )}
 
-          {/* 1. Continue with Google Button */}
+          {/* Two-Step Verification Challenge Screen */}
+          {twoFactorChallenge ? (
+            <form onSubmit={handleVerifyTwoFactor} className="space-y-4">
+              <div className="rounded-2xl border border-cyan-500/30 bg-cyan-950/25 p-4 text-center">
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-400/20 text-cyan-300 mb-2">
+                  <ShieldCheck size={20} />
+                </div>
+                <h3 className="text-sm font-bold text-slate-100">2-Step Verification</h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  Enter the 6-digit Authenticator code for <strong className="text-cyan-300">{twoFactorChallenge.masked_email}</strong>
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="two-factor-code" className="mb-1.5 block text-xs font-medium text-slate-300 text-center">
+                  6-Digit Authenticator Code
+                </label>
+                <input
+                  id="two-factor-code"
+                  type="text"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  placeholder="••••••"
+                  value={twoFactorCode}
+                  onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, ''))}
+                  className="w-full text-center tracking-[12px] font-mono text-2xl font-bold rounded-xl border border-slate-700 bg-slate-900/90 py-3 text-cyan-300 placeholder-slate-600 outline-none focus:border-cyan-400 transition"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || twoFactorCode.length !== 6}
+                className="w-full rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-cyan-500/20 hover:from-cyan-300 hover:to-blue-400 transition disabled:opacity-60 flex items-center justify-center gap-2"
+              >
+                <ShieldCheck size={16} />
+                <span>{loading ? 'Verifying 2FA...' : 'Verify & Complete Sign In'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTwoFactorChallenge(null)
+                  setTwoFactorCode('')
+                  setError('')
+                }}
+                className="w-full text-center text-xs text-slate-400 hover:text-cyan-300 transition pt-1"
+              >
+                ← Back to Sign In
+              </button>
+            </form>
+          ) : (
+            <>
+              {/* 1. Continue with Google Button */}
           <button
             type="button"
             onClick={handleGoogleClick}
@@ -428,7 +513,7 @@ export default function LoginPage() {
 
                   <button
                     type="submit"
-                    disabled={loading || !otpEmail.trim()}
+                    disabled={loading || !otpEmail.trim() || emailDeliveryConfigured === false}
                     className="w-full rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-cyan-500/20 hover:from-cyan-300 hover:to-blue-400 transition disabled:opacity-60 flex items-center justify-center gap-2"
                   >
                     {loading ? (
@@ -614,6 +699,8 @@ export default function LoginPage() {
                 )}
               </button>
             </form>
+          )}
+            </>
           )}
 
           {/* Footer Link */}

@@ -1,16 +1,8 @@
 import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle2,
   ExternalLink,
-  KeyRound,
-  Mail,
   ShieldAlert,
-  Sparkles,
   X,
 } from 'lucide-react'
-import { useState } from 'react'
-import { authService } from '../../services/authService'
 
 interface Props {
   isOpen: boolean
@@ -20,12 +12,6 @@ interface Props {
 }
 
 export default function GoogleAuthModal({ isOpen, onClose, isConfigured, clientId }: Props) {
-  const [inputClientId, setInputClientId] = useState('')
-  const [inputClientSecret, setInputClientSecret] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [successMessage, setSuccessMessage] = useState<string | null>(null)
-
   if (!isOpen) return null
 
   function handleGoogleOAuthRedirect() {
@@ -34,28 +20,6 @@ export default function GoogleAuthModal({ isOpen, onClose, isConfigured, clientI
       window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&response_type=code&scope=openid%20email%20profile&redirect_uri=${encodeURIComponent(
         redirectUri
       )}`
-    }
-  }
-
-  async function handleSaveCredentials(e: React.FormEvent) {
-    e.preventDefault()
-    if (!inputClientId.trim() || !inputClientSecret.trim()) {
-      setError('Both Google Client ID and Client Secret are required.')
-      return
-    }
-    setSaving(true)
-    setError(null)
-    setSuccessMessage(null)
-    try {
-      const res = await authService.configureGoogleOAuth(inputClientId.trim(), inputClientSecret.trim())
-      setSuccessMessage(res.message)
-      setTimeout(() => {
-        window.location.reload()
-      }, 1200)
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Failed to save Google credentials')
-    } finally {
-      setSaving(false)
     }
   }
 
@@ -113,25 +77,11 @@ export default function GoogleAuthModal({ isOpen, onClose, isConfigured, clientI
           </div>
         </div>
 
-        {error && (
-          <div className="mb-4 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-rose-300">
-            <AlertCircle size={16} className="shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {successMessage && (
-          <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs text-emerald-300">
-            <CheckCircle2 size={16} className="shrink-0" />
-            <span>{successMessage}</span>
-          </div>
-        )}
-
         {/* If Google is configured on server */}
         {isConfigured && clientId ? (
           <div className="space-y-4 text-center py-2">
             <p className="text-xs text-slate-300 leading-relaxed">
-              Google OAuth is active. Click below to authenticate via your Google account using Google's secure consent flow.
+              Google OAuth is active. Click below to authenticate via your Google account (and your 2-Step Verification if enabled).
             </p>
 
             <button
@@ -160,16 +110,17 @@ export default function GoogleAuthModal({ isOpen, onClose, isConfigured, clientI
             </button>
           </div>
         ) : (
-          /* When Google Cloud credentials are NOT yet set */
+          /* When Google Cloud credentials are NOT yet set on server */
           <div className="space-y-4">
             <div className="rounded-2xl border border-amber-500/30 bg-amber-950/20 p-3.5 text-xs text-amber-200">
               <div className="flex items-center gap-2 font-bold mb-1">
                 <ShieldAlert size={16} className="text-amber-400 shrink-0" />
-                <span>Google OAuth 2.0 Credentials Required</span>
+                <span>Google OAuth Server Configuration Required</span>
               </div>
               <p className="text-[11px] text-slate-300 leading-relaxed">
-                Analyticx AI enforces genuine server-side Google OpenID Connect identity validation.
-                To activate Google Sign-In, please configure your Google Cloud Client ID and Secret below.
+                Google Sign-In validates tokens securely on the backend. Add{' '}
+                <span className="font-mono text-cyan-300">GOOGLE_CLIENT_ID</span> and{' '}
+                <span className="font-mono text-cyan-300">GOOGLE_CLIENT_SECRET</span> in your Render backend Environment Variables.
               </p>
             </div>
 
@@ -187,64 +138,25 @@ export default function GoogleAuthModal({ isOpen, onClose, isConfigured, clientI
                   <ExternalLink size={11} />
                 </a>
               </div>
-              <p>1. In Google Cloud Console, create an <strong>OAuth 2.0 Client ID</strong> (Web application).</p>
+              <p>1. Create an <strong>OAuth 2.0 Client ID</strong> (Web application) in Google Cloud Console:</p>
               <div className="space-y-1 font-mono text-[10px] bg-slate-950 p-2 rounded-xl border border-slate-800">
                 <div className="text-slate-400">Authorized JavaScript origin:</div>
                 <div className="text-cyan-300">{originUri}</div>
                 <div className="text-slate-400 pt-1">Authorized redirect URI:</div>
                 <div className="text-cyan-300">{redirectUri}</div>
               </div>
-              <p>2. Paste the generated credentials below to save them directly to <span className="font-mono text-cyan-300">backend/.env</span>:</p>
+              <p>2. Paste <span className="font-mono text-cyan-300">GOOGLE_CLIENT_ID</span> &amp; <span className="font-mono text-cyan-300">GOOGLE_CLIENT_SECRET</span> into Render Environment Variables and redeploy.</p>
             </div>
 
-            {/* Form to enter Client ID and Secret */}
-            <form onSubmit={handleSaveCredentials} className="space-y-3">
-              <div>
-                <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                  Google Client ID
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="xxxxx-xxxxx.apps.googleusercontent.com"
-                  value={inputClientId}
-                  onChange={(e) => setInputClientId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                  Google Client Secret
-                </label>
-                <input
-                  type="password"
-                  required
-                  placeholder="GOCSPX-xxxxxxxxxxxxxxxx"
-                  value={inputClientSecret}
-                  onChange={(e) => setInputClientSecret(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="text-xs text-slate-400 hover:text-slate-200"
-                >
-                  Use Email OTP instead
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold px-4 py-2 text-xs transition disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  <KeyRound size={14} />
-                  <span>{saving ? 'Activating...' : 'Save & Activate'}</span>
-                </button>
-              </div>
-            </form>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold px-4 py-2 text-xs transition"
+              >
+                Close & Use Email / Password
+              </button>
+            </div>
           </div>
         )}
       </div>

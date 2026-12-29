@@ -36,39 +36,49 @@ from app.models import (  # noqa: F401
 Base.metadata.create_all(bind=engine)
 
 def _migrate_db_columns():
-    if engine.dialect.name != "sqlite":
-        return
-    from sqlalchemy import text
+    from sqlalchemy import inspect as sa_inspect, text
     try:
-        with engine.connect() as conn:
-            # Migrate users table columns if missing
-            u_info = conn.execute(text("PRAGMA table_info(users)")).fetchall()
-            u_existing = {row[1] for row in u_info}
-            user_cols = [
-                ("google_sub", "VARCHAR(255)"),
-                ("email_verified", "BOOLEAN DEFAULT 0"),
-                ("auth_provider", "VARCHAR(64) DEFAULT 'password'"),
-                ("account_status", "VARCHAR(32) DEFAULT 'active'"),
-                ("profile_image_url", "VARCHAR(255)"),
-                ("last_login_method", "VARCHAR(64)"),
-                ("last_login_ip", "VARCHAR(64)"),
-                ("timezone", "VARCHAR(64) DEFAULT 'UTC'"),
-                ("preferred_language", "VARCHAR(32) DEFAULT 'en'"),
-            ]
-            for col_name, col_type in user_cols:
-                if col_name not in u_existing:
-                    conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_type}"))
+        inspector = sa_inspect(engine)
+        existing_tables = set(inspector.get_table_names())
+        dialect = engine.dialect.name
+        bool_false = "FALSE" if dialect == "postgresql" else "0"
+        blob_type = "LONGBLOB" if dialect == "mysql" else ("BYTEA" if dialect == "postgresql" else "BLOB")
 
-            # Migrate email_otp_challenges table columns if missing
-            otp_info = conn.execute(text("PRAGMA table_info(email_otp_challenges)")).fetchall()
-            otp_existing = {row[1] for row in otp_info}
-            otp_cols = [
-                ("status", "VARCHAR(32) DEFAULT 'pending'"),
-                ("ip_address", "VARCHAR(64)"),
-            ]
-            for col_name, col_type in otp_cols:
-                if col_name not in otp_existing:
-                    conn.execute(text(f"ALTER TABLE email_otp_challenges ADD COLUMN {col_name} {col_type}"))
+        with engine.connect() as conn:
+            if "users" in existing_tables:
+                u_existing = {col["name"] for col in inspector.get_columns("users")}
+                user_cols = [
+                    ("google_sub", "VARCHAR(255)"),
+                    ("email_verified", f"BOOLEAN DEFAULT {bool_false}"),
+                    ("auth_provider", "VARCHAR(64) DEFAULT 'password'"),
+                    ("account_status", "VARCHAR(32) DEFAULT 'active'"),
+                    ("profile_image_url", "VARCHAR(255)"),
+                    ("last_login_method", "VARCHAR(64)"),
+                    ("last_login_ip", "VARCHAR(64)"),
+                    ("timezone", "VARCHAR(64) DEFAULT 'UTC'"),
+                    ("preferred_language", "VARCHAR(32) DEFAULT 'en'"),
+                    ("two_factor_enabled", f"BOOLEAN DEFAULT {bool_false}"),
+                    ("two_factor_secret", "VARCHAR(64)"),
+                    ("two_factor_method", "VARCHAR(32) DEFAULT 'totp'"),
+                ]
+                for col_name, col_type in user_cols:
+                    if col_name not in u_existing:
+                        conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_type}"))
+
+            if "email_otp_challenges" in existing_tables:
+                otp_existing = {col["name"] for col in inspector.get_columns("email_otp_challenges")}
+                otp_cols = [
+                    ("status", "VARCHAR(32) DEFAULT 'pending'"),
+                    ("ip_address", "VARCHAR(64)"),
+                ]
+                for col_name, col_type in otp_cols:
+                    if col_name not in otp_existing:
+                        conn.execute(text(f"ALTER TABLE email_otp_challenges ADD COLUMN {col_name} {col_type}"))
+
+            if "datasets" in existing_tables:
+                d_existing = {col["name"] for col in inspector.get_columns("datasets")}
+                if "file_content_zlib" not in d_existing:
+                    conn.execute(text(f"ALTER TABLE datasets ADD COLUMN file_content_zlib {blob_type}"))
 
             conn.commit()
     except Exception:

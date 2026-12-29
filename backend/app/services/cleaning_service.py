@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.models.dataset import Dataset
 from app.models.project_insight import ProjectInsight
 from app.models.transformation import Transformation
-from app.services.data_service import invalidate_dataset_cache, load_dataset_df
+from app.services.data_service import compress_file_for_db, invalidate_dataset_cache, load_dataset_df
 
 
 def get_dataset_quality_report(dataset: Dataset, db: Session) -> Dict[str, Any]:
@@ -67,6 +67,7 @@ def apply_cleaning_decision(
             parent_id=dataset.id,
             version=dataset.version + 1,
             quality_score=score_after,
+            file_content_zlib=compress_file_for_db(new_stored_path),
         )
         db.add(target_dataset)
         db.commit()
@@ -90,6 +91,7 @@ def apply_cleaning_decision(
                 parent_id=dataset.id,
                 version=1,
                 quality_score=score_before,
+                file_content_zlib=compress_file_for_db(orig_backup),
             )
             db.add(orig_record)
 
@@ -109,6 +111,7 @@ def apply_cleaning_decision(
 
         dataset.stored_path = str(cleaned_path)
         dataset.size_bytes = cleaned_path.stat().st_size
+        dataset.file_content_zlib = compress_file_for_db(cleaned_path)
         dataset.row_count = rows_after
         dataset.column_count = cols_after
         dataset.version += 1
@@ -208,6 +211,7 @@ def auto_clean_dataset(
             parent_id=dataset.id,
             version=dataset.version + 1,
             quality_score=final_score,
+            file_content_zlib=compress_file_for_db(new_path),
         )
         db.add(cleaned_dataset)
         db.commit()
@@ -229,6 +233,8 @@ def auto_clean_dataset(
                     pass
 
         dataset.stored_path = str(new_path)
+        dataset.size_bytes = new_path.stat().st_size
+        dataset.file_content_zlib = compress_file_for_db(new_path)
         dataset.row_count = rows_final
         dataset.column_count = cols_final
         dataset.quality_score = final_score

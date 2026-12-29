@@ -31,6 +31,7 @@ from app.services.cleaning_service import (
 )
 from app.services.data_analyst_chat_service import handle_analyst_chat
 from app.services.data_service import (
+    compress_file_for_db,
     get_cached_eda,
     get_cached_eda_report,
     get_dataset_understanding,
@@ -115,6 +116,7 @@ async def upload_dataset(
         status=initial_status,
         version=1,
         quality_score=score,
+        file_content_zlib=compress_file_for_db(stored_path),
         dataset_metadata={
             "validation": understanding["validation"],
             "numerical_columns": profile_meta["numerical_columns"],

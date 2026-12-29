@@ -15,10 +15,14 @@ venv/
 *.sqlite3
 
 # Uploads and model weights
-storage/
-uploads/
-models/
-outputs/
+/storage/
+/backend/storage/
+/uploads/
+/backend/uploads/
+/models/
+/backend/models/
+/outputs/
+/backend/outputs/
 
 
 # Environment and Secrets

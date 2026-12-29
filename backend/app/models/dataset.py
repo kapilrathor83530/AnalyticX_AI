@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, LargeBinary, String, Text
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -25,6 +26,7 @@ class Dataset(Base):
     version = Column(Integer, nullable=False, default=1)
     quality_score = Column(Float, nullable=True)
     dataset_metadata = Column(JSON, nullable=True)
+    file_content_zlib = Column(LargeBinary().with_variant(mysql.LONGBLOB(), "mysql"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     dashboards = relationship("Dashboard", backref="dataset")

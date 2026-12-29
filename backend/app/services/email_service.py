@@ -34,9 +34,11 @@ class EmailService:
 
     @classmethod
     def is_configured(cls) -> bool:
-        """Returns True if Resend HTTPS API or real SMTP host and credentials are provided."""
+        """Returns True if an HTTPS port-443 provider or SMTP credentials are provided."""
         return bool(
             (settings.RESEND_API_KEY and settings.RESEND_API_KEY.strip())
+            or (settings.BREVO_API_KEY and settings.BREVO_API_KEY.strip())
+            or (settings.EMAIL_WEBHOOK_URL and settings.EMAIL_WEBHOOK_URL.strip())
             or (
                 settings.SMTP_HOST
                 and settings.SMTP_HOST.strip()
@@ -170,6 +172,83 @@ class EmailService:
             raise EmailDeliveryError(f"Failed delivering email via Resend HTTPS API: {exc}") from exc
 
     @classmethod
+    def _send_via_brevo_https(
+        cls,
+        to_email: str,
+        subject: str,
+        html_body: str,
+        text_body: str,
+    ) -> bool:
+        import httpx
+
+        api_key = (settings.BREVO_API_KEY or "").strip()
+        sender_email = (settings.BREVO_FROM or settings.resolved_smtp_user or "").strip()
+        masked_dest = cls.mask_email(to_email)
+        if not sender_email:
+            raise EmailDeliveryError("BREVO_FROM (or SMTP_USER) sender email is required for Brevo delivery.")
+        try:
+            resp = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": api_key,
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "sender": {"name": "Analyticx AI", "email": sender_email},
+                    "to": [{"email": to_email}],
+                    "subject": subject,
+                    "htmlContent": html_body,
+                    "textContent": text_body,
+                },
+                timeout=15.0,
+            )
+            if resp.status_code >= 400:
+                logger.error(f"[EmailService - Brevo Failure] HTTP {resp.status_code} for {masked_dest}: {resp.text[:250]}")
+                raise EmailDeliveryError(f"Brevo email API rejected delivery (HTTP {resp.status_code}).")
+            logger.info(f"[EmailService - Success] Dispatched email to {masked_dest} via Brevo HTTPS API.")
+            return True
+        except EmailDeliveryError:
+            raise
+        except Exception as exc:
+            logger.error(f"[EmailService - Brevo Error] Failed sending to {masked_dest}: {exc}")
+            raise EmailDeliveryError(f"Failed delivering email via Brevo HTTPS API: {exc}") from exc
+
+    @classmethod
+    def _send_via_webhook_https(
+        cls,
+        to_email: str,
+        subject: str,
+        html_body: str,
+        text_body: str,
+    ) -> bool:
+        import httpx
+
+        webhook_url = (settings.EMAIL_WEBHOOK_URL or "").strip()
+        secret = (settings.EMAIL_WEBHOOK_SECRET or "").strip()
+        masked_dest = cls.mask_email(to_email)
+        try:
+            payload = {
+                "to": to_email,
+                "subject": subject,
+                "html": html_body,
+                "text": text_body,
+                "from": settings.resolved_smtp_from,
+            }
+            if secret:
+                payload["secret"] = secret
+            resp = httpx.post(webhook_url, json=payload, follow_redirects=True, timeout=15.0)
+            if resp.status_code >= 400:
+                logger.error(f"[EmailService - Webhook Failure] HTTP {resp.status_code} for {masked_dest}: {resp.text[:250]}")
+                raise EmailDeliveryError(f"Email webhook API returned HTTP {resp.status_code}.")
+            logger.info(f"[EmailService - Success] Dispatched email to {masked_dest} via HTTPS email webhook.")
+            return True
+        except EmailDeliveryError:
+            raise
+        except Exception as exc:
+            logger.error(f"[EmailService - Webhook Error] Failed sending to {masked_dest}: {exc}")
+            raise EmailDeliveryError(f"Failed delivering email via HTTPS webhook: {exc}") from exc
+
+    @classmethod
     def send_email(
         cls,
         to_email: str,
@@ -178,7 +257,7 @@ class EmailService:
         text_body: str,
     ) -> bool:
         """
-        Sends an email via Resend HTTPS API (when RESEND_API_KEY is configured)
+        Sends an email via HTTPS API (Resend, Brevo, or webhook when configured)
         or Gmail SMTP with TLS/STARTTLS. Raises EmailDeliveryError if delivery fails.
         In test mode (EMAIL_PROVIDER='test'), safely captures email in-memory.
         """
@@ -196,9 +275,13 @@ class EmailService:
             logger.info(f"[EmailService - Test Mode] Captured email to {cls.mask_email(to_email)} with subject '{subject}'")
             return True
 
-        # 2. Prefer HTTPS API (port 443) when RESEND_API_KEY is configured (works on Render Free tier)
+        # 2. Prefer HTTPS port-443 APIs (work reliably on Render Free tier)
         if (settings.RESEND_API_KEY or "").strip():
             return cls._send_via_resend_https(to_email, subject, html_body, text_body)
+        if (settings.BREVO_API_KEY or "").strip():
+            return cls._send_via_brevo_https(to_email, subject, html_body, text_body)
+        if (settings.EMAIL_WEBHOOK_URL or "").strip():
+            return cls._send_via_webhook_https(to_email, subject, html_body, text_body)
 
         # 3. If SMTP credentials are missing in real / production mode, reject with clear instructions
         if not cls.is_configured():

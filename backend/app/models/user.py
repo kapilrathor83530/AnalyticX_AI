@@ -39,6 +39,11 @@ class User(Base):
     timezone = Column(String(64), default="UTC", nullable=False)
     preferred_language = Column(String(32), default="en", nullable=False)
 
+    # 2-Step Verification (TOTP Authenticator)
+    two_factor_enabled = Column(Boolean, default=False, nullable=False)
+    two_factor_secret = Column(String(64), nullable=True)
+    two_factor_method = Column(String(32), default="totp", nullable=False)
+
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

@@ -38,6 +38,8 @@ class UserRead(BaseModel):
     last_login_method: Optional[str] = None
     timezone: str = "UTC"
     preferred_language: str = "en"
+    two_factor_enabled: bool = False
+    two_factor_method: str = "totp"
     created_at: datetime
 
 
@@ -180,3 +182,26 @@ class SmtpTestResponse(BaseModel):
     sender_configured: bool
     message: str
     error_detail: Optional[str] = None
+
+
+class TwoFactorSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+    qr_svg_data_uri: str
+    already_enabled: bool = False
+
+
+class TwoFactorCodeRequest(BaseModel):
+    code: str
+
+
+class TwoFactorVerifyLoginRequest(BaseModel):
+    challenge_token: str
+    code: str
+
+
+class TwoFactorStatusResponse(BaseModel):
+    enabled: bool
+    method: str = "totp"
+    message: str
+    user: Optional[UserRead] = None
